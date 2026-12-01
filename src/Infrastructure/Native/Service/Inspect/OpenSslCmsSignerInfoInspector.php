@@ -102,7 +102,8 @@ final class OpenSslCmsSignerInfoInspector
             $year += $year < 50 ? 2000 : 1900;
         }
         $month = (int) $m[2];
-        if ($month < 1 || $month > 12) {
+        // Impossible dates and times (Feb 30, 24:00, ...) are not a signing time; 60 seconds allows a leap second.
+        if (! checkdate($month, (int) $m[3], $year) || (int) $m[4] > 23 || (int) $m[5] > 59 || (int) $m[6] > 60) {
             return null;
         }
 

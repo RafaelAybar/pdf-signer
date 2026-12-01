@@ -55,6 +55,18 @@ final class OpenSslRfc3161TstInfoTest extends TestCase
         }
     }
 
+    public function test_the_encapsulated_content_must_be_a_tst_info(): void
+    {
+        $signature = 'signature-bytes';
+        // A valid TSTInfo signed as plain id-data.
+        $token = CmsTestFactory::signWithAttributes(self::tstInfo('sha256', $signature), '1.2.840.113549.1.7.1');
+
+        $this->expectException(SignProcessException::class);
+        $this->expectExceptionMessage('encapsulated content is not a TSTInfo');
+
+        (new OpenSslRfc3161TimestampTokenValidator)->assertValid($token, $signature);
+    }
+
     private static function tstInfo(string $scenario, string $signature): string
     {
         if ($scenario === 'not-sequence') {

@@ -6,6 +6,9 @@ namespace SignerPHP\PdfSigner\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Asn1Node;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\CmsSignedData;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\OpenSslCmsCertificateCollector;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\ProcessResult;
 use SignerPHP\PdfSigner\Tests\Support\CmsTestFactory;
@@ -59,6 +62,22 @@ final class OpenSslCmsCertificateCollectorTest extends TestCase
         $cms = CmsTestFactory::sign('content', flags: OPENSSL_CMS_NOCERTS);
 
         self::assertSame([], (new OpenSslCmsCertificateCollector)->collectDerCertificates(bin2hex($cms)));
+    }
+
+    public function test_collect_skips_entries_that_are_not_x509_certificates(): void
+    {
+        $cms = CmsTestFactory::mapSignedDataFields(CmsTestFactory::sign('content'), static function (array $fields): array {
+            // An empty SEQUENCE next to the real certificate in the certificates [0] set.
+            $fields[3] = Der::contextSpecific(0, Der::sequence('').Asn1Node::read($fields[3])->content);
+
+            return $fields;
+        });
+        self::assertCount(2, CmsSignedData::fromDer($cms)->certificates);
+
+        $certificates = (new OpenSslCmsCertificateCollector)->collectDerCertificates(bin2hex($cms));
+
+        self::assertCount(1, $certificates);
+        self::assertNotSame("\x30\x00", $certificates[0]);
     }
 
     public function test_a_process_runner_is_still_accepted_and_never_used(): void
