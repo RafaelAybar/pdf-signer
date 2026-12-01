@@ -96,6 +96,16 @@ final class X509PathValidatorTest extends TestCase
         self::issue('int-rsa512', 'Weak Key CA', 'root', 'v3_ca', ...[...$long, 'rsa:512']);
         self::issue('leaf-weak-ca', 'Leaf Under Weak Key CA', 'int-rsa512', 'v3_leaf', ...$long);
 
+        // RSASSA-PSS: OpenSSL omits hashAlgorithm for SHA-1 (the DEFAULT) and names SHA-256.
+        self::issue('int-rsa', 'RSA Intermediate', 'root', 'v3_ca', ...[...$long, 'rsa:2048']);
+        self::issue('leaf-pss-sha1', 'Leaf PSS SHA1', 'int-rsa', 'v3_leaf', ...$long, digest: 'sha1', signatureOptions: '-sigopt rsa_padding_mode:pss');
+        self::issue('leaf-pss-sha256', 'Leaf PSS SHA256', 'int-rsa', 'v3_leaf', ...$long, digest: 'sha256', signatureOptions: '-sigopt rsa_padding_mode:pss');
+
+        // A renewed intermediate: same subject and key as an expired one.
+        self::issue('int-old', 'Renewed Intermediate', 'root', 'v3_ca', '20150101000000Z', '20160101000000Z');
+        self::issue('int-renewed', 'Renewed Intermediate', 'root', 'v3_ca', '20160101000000Z', '20450101000000Z', reuseKey: 'int-old');
+        self::issue('leaf-renewed', 'Leaf Under Renewed', 'int-renewed', 'v3_leaf', ...$long);
+
         foreach (glob(self::$dir.'/*.crt') ?: [] as $file) {
             $der = X509PathValidator::certificatesFromBundle((string) file_get_contents($file));
             self::$certs[basename($file, '.crt')] = $der[0];
@@ -134,6 +144,9 @@ final class X509PathValidatorTest extends TestCase
             'same issuer name, other key skipped by key identifier' => ['leaf-twin-c', [], ['twin-d', 'twin-c']],
             'critical certificatePolicies and extKeyUsage' => ['leaf-policies', ['int'], ['root']],
             'Ed25519 leaf key' => ['leaf-ed25519', ['int'], ['root']],
+            'RSASSA-PSS with SHA-256' => ['leaf-pss-sha256', ['int-rsa'], ['root']],
+            'expired intermediate first, then its renewal' => ['leaf-renewed', ['int-old', 'int-renewed'], ['root']],
+            'renewed intermediate first, then the expired one' => ['leaf-renewed', ['int-renewed', 'int-old'], ['root']],
         ];
     }
 
@@ -167,6 +180,8 @@ final class X509PathValidatorTest extends TestCase
             'same issuer name, wrong key only' => ['leaf-twin-b', [], ['twin-a'], 'certificate signature failure (depth 0: /CN=Leaf Twin B)'],
             'name constraints are not enforced, so rejected' => ['leaf-name-constrained', ['name-constrained'], ['root'], 'unsupported nameConstraints extension (depth 1: /CN=Name Constrained CA)'],
             'policy constraints are not enforced, so rejected' => ['leaf-policy-constrained', ['policy-constrained'], ['root'], 'unsupported policyConstraints extension (depth 1: /CN=Policy Constrained CA)'],
+            'RSASSA-PSS with SHA-1 (hashAlgorithm absent)' => ['leaf-pss-sha1', ['int-rsa'], ['root'], 'CA signature digest algorithm too weak (depth 0: /CN=Leaf PSS SHA1)'],
+            'only the expired twin of a renewed intermediate' => ['leaf-renewed', ['int-old'], ['root'], 'certificate has expired (depth 1: /CN=Renewed Intermediate)'],
             'SHA-1 signature' => ['leaf-sha1', ['int'], ['root'], 'CA signature digest algorithm too weak (depth 0: /CN=Leaf SHA1)'],
             'RSA 512 leaf key' => ['leaf-rsa512', ['int'], ['root'], 'EE certificate key too weak (depth 0: /CN=Leaf RSA 512)'],
             'RSA 512 CA key' => ['leaf-weak-ca', ['int-rsa512'], ['root'], 'CA certificate key too weak (depth 1: /CN=Weak Key CA)'],
@@ -345,10 +360,16 @@ final class X509PathValidatorTest extends TestCase
         string $notAfter,
         string $newKey = 'ec -pkeyopt ec_paramgen_curve:prime256v1',
         string $digest = 'sha256',
+        ?string $reuseKey = null,
+        string $signatureOptions = '',
     ): void {
+        $key = $reuseKey !== null ? "-key $file.key" : "-newkey $newKey -nodes -keyout $file.key";
+        if ($reuseKey !== null) {
+            copy(self::$dir."/$reuseKey.key", self::$dir."/$file.key");
+        }
         self::shell(<<<SH
-            openssl req -new -newkey $newKey -nodes -keyout $file.key -out $file.csr -subj "/CN=$cn" -config ca.cnf
-            openssl ca -batch -config ca.cnf -cert $issuer.crt -keyfile $issuer.key -md $digest -in $file.csr -out $file.crt -extensions $extensions -startdate $notBefore -enddate $notAfter -notext
+            openssl req -new $key -out $file.csr -subj "/CN=$cn" -config ca.cnf
+            openssl ca -batch -config ca.cnf -cert $issuer.crt -keyfile $issuer.key -md $digest $signatureOptions -in $file.csr -out $file.crt -extensions $extensions -startdate $notBefore -enddate $notAfter -notext
             SH);
     }
 

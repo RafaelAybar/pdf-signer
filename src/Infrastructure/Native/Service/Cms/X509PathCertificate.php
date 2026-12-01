@@ -64,6 +64,19 @@ final readonly class X509PathCertificate
         '1.2.840.10045.4.1',
     ];
 
+    /** RSASSA-PSS (RFC 4055): the digest is named in the parameters, not in the OID. */
+    private const OID_RSASSA_PSS = '1.2.840.113549.1.1.10';
+
+    private const OID_SHA1 = '1.3.14.3.2.26';
+
+    /** MD2, MD4, MD5 and SHA-1 as RSASSA-PSS hashAlgorithm. */
+    private const WEAK_PSS_DIGESTS = [
+        '1.2.840.113549.2.2',
+        '1.2.840.113549.2.4',
+        '1.2.840.113549.2.5',
+        self::OID_SHA1,
+    ];
+
     /**
      * Directory string types whose values are compared after canonicalization, as OpenSSL does:
      * UTF8String, PrintableString, TeletexString, IA5String, VisibleString, UniversalString, BMPString.
@@ -97,6 +110,7 @@ final readonly class X509PathCertificate
         public array $unrecognizedCriticalExtensions,
         public array $unsupportedConstraints = [],
         public string $signatureAlgorithmOid = '',
+        public string $signatureAlgorithmParameters = '',
     ) {
         $this->issuerCanonical = self::canonicalName($issuerDer);
         $this->subjectCanonical = self::canonicalName($subjectDer);
@@ -166,7 +180,7 @@ final readonly class X509PathCertificate
             }
             [$tbsTag, $tbs, $tbsEnd] = Der::readTlvStrict($certificate);
             [$algorithmTag, $algorithm] = Der::readTlvStrict($certificate, $tbsEnd);
-            [$oidTag, $signatureAlgorithm] = Der::readTlvStrict($algorithm);
+            [$oidTag, $signatureAlgorithm, $oidEnd] = Der::readTlvStrict($algorithm);
             if ($tbsTag !== 0x30 || $algorithmTag !== 0x30 || $oidTag !== 0x06) {
                 return null;
             }
@@ -254,6 +268,7 @@ final readonly class X509PathCertificate
             unrecognizedCriticalExtensions: $unrecognized,
             unsupportedConstraints: $unsupported,
             signatureAlgorithmOid: self::dottedOid($signatureAlgorithm),
+            signatureAlgorithmParameters: substr($algorithm, $oidEnd),
         );
     }
 
@@ -280,8 +295,19 @@ final readonly class X509PathCertificate
             && ($this->subjectDer === $other->subjectDer || $this->subjectCanonical === $other->subjectCanonical);
     }
 
+    /**
+     * Whether the signature uses a digest below OpenSSL's default security level. For RSASSA-PSS
+     * the digest is the hashAlgorithm of the parameters (SHA-1 when absent, RFC 4055); missing or
+     * unreadable parameters count as weak.
+     */
     public function hasWeakSignatureAlgorithm(): bool
     {
+        if ($this->signatureAlgorithmOid === self::OID_RSASSA_PSS) {
+            $digest = self::pssHashAlgorithm($this->signatureAlgorithmParameters);
+
+            return $digest === null || in_array($digest, self::WEAK_PSS_DIGESTS, true);
+        }
+
         return in_array($this->signatureAlgorithmOid, self::WEAK_SIGNATURE_ALGORITHMS, true);
     }
 
@@ -460,6 +486,36 @@ final readonly class X509PathCertificate
         $prefix = $first < 80 ? [intdiv($first, 40), $first % 40] : [2, $first - 80];
 
         return implode('.', [...$prefix, ...$arcs]);
+    }
+
+    /**
+     * The hashAlgorithm OID of RSASSA-PSS-params ::= SEQUENCE { hashAlgorithm [0] DEFAULT sha1,
+     * maskGenAlgorithm [1], saltLength [2], trailerField [3] }, or null when $parameters is not
+     * exactly one such SEQUENCE.
+     */
+    private static function pssHashAlgorithm(string $parameters): ?string
+    {
+        try {
+            [$tag, $sequence, $end] = Der::readTlvStrict($parameters);
+            if ($tag !== 0x30 || $end !== strlen($parameters)) {
+                return null;
+            }
+            if ($sequence === '') {
+                return self::OID_SHA1;
+            }
+
+            [$tag, $explicit] = Der::readTlvStrict($sequence);
+            if ($tag !== 0xA0) {
+                return self::OID_SHA1;
+            }
+
+            [$algorithmTag, $algorithm] = Der::readTlvStrict($explicit);
+            [$oidTag, $oid] = Der::readTlvStrict($algorithm);
+
+            return $algorithmTag === 0x30 && $oidTag === 0x06 ? self::dottedOid($oid) : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

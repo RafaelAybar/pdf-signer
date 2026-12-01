@@ -59,6 +59,42 @@ final class X509PathCertificateTest extends TestCase
         self::assertTrue($certificate->hasWeakSignatureAlgorithm());
     }
 
+    #[DataProvider('pssParameters')]
+    public function test_judges_rsassa_pss_by_the_hash_algorithm_of_its_parameters(string $parameters, bool $weak): void
+    {
+        $certificate = X509PathCertificate::fromDer(self::certificate(
+            outerAlgorithm: Der::sequence(Der::objectIdentifier('1.2.840.113549.1.1.10').$parameters),
+        ));
+
+        self::assertNotNull($certificate);
+        self::assertSame('1.2.840.113549.1.1.10', $certificate->signatureAlgorithmOid);
+        self::assertSame($parameters, $certificate->signatureAlgorithmParameters);
+        self::assertSame($weak, $certificate->hasWeakSignatureAlgorithm());
+    }
+
+    /** @return array<string, array{0:string,1:bool}> */
+    public static function pssParameters(): array
+    {
+        $hash = static fn (string $oid): string => Der::contextSpecific(0, Der::algorithmIdentifier($oid));
+        $saltLength = Der::contextSpecific(2, "\x02\x01\x20");
+
+        return [
+            'SHA-256' => [Der::sequence($hash('2.16.840.1.101.3.4.2.1').$saltLength), false],
+            'SHA-512' => [Der::sequence($hash('2.16.840.1.101.3.4.2.3')), false],
+            'SHA-1 named' => [Der::sequence($hash('1.3.14.3.2.26')), true],
+            'MD5' => [Der::sequence($hash('1.2.840.113549.2.5')), true],
+            'MD2' => [Der::sequence($hash('1.2.840.113549.2.2')), true],
+            'hashAlgorithm absent (SHA-1 default)' => [Der::sequence($saltLength), true],
+            'all defaults' => [Der::sequence(''), true],
+            'parameters absent' => ['', true],
+            'parameters not a SEQUENCE' => [Der::null(), true],
+            'bytes after the parameters' => [Der::sequence($hash('2.16.840.1.101.3.4.2.1')).Der::null(), true],
+            'hashAlgorithm not an AlgorithmIdentifier' => [Der::sequence(Der::contextSpecific(0, Der::null())), true],
+            'hashAlgorithm without OID' => [Der::sequence(Der::contextSpecific(0, Der::sequence(Der::null()))), true],
+            'truncated hashAlgorithm' => [Der::sequence(Der::contextSpecific(0, "\x30\x05")), true],
+        ];
+    }
+
     public function test_defaults_when_extensions_are_absent_or_minimal(): void
     {
         $certificate = X509PathCertificate::fromDer(self::certificate(version: null, extensions: [

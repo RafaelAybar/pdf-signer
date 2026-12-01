@@ -10,8 +10,8 @@ namespace SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms;
  *
  * - builds leaf -> trust anchor from the supplied intermediates (any order, irrelevant ones ignored);
  * - checks every signature, validity period at the reference time, CA basicConstraints/pathLen and
- *   keyCertSign usage, and rejects MD5/SHA-1 signatures and keys under 80 bits of security
- *   (OpenSSL's default security level);
+ *   keyCertSign usage, and rejects MD5/SHA-1 signatures (RSASSA-PSS included) and keys under
+ *   80 bits of security (OpenSSL's default security level);
  * - fails closed on what it does not enforce: unknown critical extensions, and nameConstraints,
  *   policyMappings, policyConstraints or inhibitAnyPolicy anywhere in the path;
  * - any certificate of the trust store can be the anchor (no self-signed root required).
@@ -174,8 +174,11 @@ final readonly class X509PathValidator
     /**
      * Possible issuers of $certificate: subject matches its issuer name (byte-equal or after
      * canonicalization, as OpenSSL compares names) and, when both sides carry
-     * key identifiers, SKI equals its AKI. Certificates already on the path are skipped (no loops),
-     * and an intermediate that is also a trust anchor is taken from the trust store.
+     * key identifiers, SKI equals its AKI. Certificates whose subject and key are already on the
+     * path are skipped (no loops), as are exact duplicates and untrusted copies of a trust anchor
+     * (the anchor is preferred). Other certificates sharing a subject and key, such as an expired
+     * intermediate and its renewal, stay separate candidates so the search can fall back to the
+     * next one; maxSignatureChecks bounds that search.
      *
      * @param  list<X509PathCertificate>  $path
      * @param  list<X509PathCertificate>  $trusted
@@ -192,8 +195,13 @@ final readonly class X509PathValidator
                         && $certificate->authorityKeyIdentifier !== $issuer->subjectKeyIdentifier)) {
                     continue;
                 }
-                foreach ([...$path, ...array_column($candidates, 0)] as $known) {
+                foreach ($path as $known) {
                     if ($known->hasSameIdentityAs($issuer)) {
+                        continue 2;
+                    }
+                }
+                foreach ($candidates as [$known, $knownIsAnchor]) {
+                    if ($known->der === $issuer->der || ($knownIsAnchor && ! $isAnchor && $known->hasSameIdentityAs($issuer))) {
                         continue 2;
                     }
                 }
