@@ -13,6 +13,7 @@ use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\OpenedStandardS
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfDictionaryNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfRawNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfStringNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\StandardSecurityPrimitives;
 
 final class OpenedStandardSecurityHandlerTest extends TestCase
 {
@@ -72,6 +73,11 @@ final class OpenedStandardSecurityHandlerTest extends TestCase
         yield 'different crypt filters' => [$aes128()->set('StrF', new PdfRawNode('/Identity')), 'different or identity'];
         yield 'unknown crypt filter method' => [$aes128()->set('CF', new PdfDictionaryNode([['StdCF', new PdfDictionaryNode([['CFM', new PdfRawNode('/None')]])]])), 'Unsupported crypt filter method /None'];
         yield 'missing crypt filter' => [self::without($aes128(), 'CF'), 'Unsupported crypt filter method none'];
+        yield 'AES-256 with an identity string filter' => [$aes256()->set('StrF', new PdfRawNode('/Identity')), 'different or identity'];
+        yield 'AES-256 with identity filters' => [$aes256()->set('StmF', new PdfRawNode('/Identity'))->set('StrF', new PdfRawNode('/Identity')), 'different or identity'];
+        yield 'AES-256 with the AESV2 crypt filter' => [$aes256()->set('CF', new PdfDictionaryNode([['StdCF', new PdfDictionaryNode([['CFM', new PdfRawNode('/AESV2')]])]])), 'AES-256 encryption (/R 6) requires the AESV3 crypt filter'];
+        yield 'revision 4 with the AESV3 crypt filter' => [$aes128()->set('CF', new PdfDictionaryNode([['StdCF', new PdfDictionaryNode([['CFM', new PdfRawNode('/AESV3')]])]])), 'The AESV3 crypt filter requires AES-256 encryption'];
+        yield 'AES-256 /Perms too short' => [$aes256()->set('Perms', new PdfStringNode('short')), 'does not match /Perms (wrong key)'];
         yield 'key length' => [$aes128()->set('CF', new PdfDictionaryNode([['StdCF', new PdfDictionaryNode([['CFM', new PdfRawNode('/V2')]])]]))->set('Length', new PdfRawNode('256')), 'Malformed encryption key length'];
     }
 
@@ -89,6 +95,92 @@ final class OpenedStandardSecurityHandlerTest extends TestCase
         $this->expectExceptionMessage('The password does not open this encrypted PDF.');
 
         OpenedStandardSecurityHandler::open((new Aes256StandardSecurityHandler('user', 'owner', -4, true))->encryptionDictionary(), self::ID, 'other');
+    }
+
+    public function test_checks_the_aes_256_file_key_against_perms(): void
+    {
+        $encrypt = (new Aes256StandardSecurityHandler('', 'owner', -4, true))->encryptionDictionary();
+
+        foreach (['UE', 'Perms'] as $key) {
+            $value = $encrypt->get($key);
+            self::assertInstanceOf(PdfStringNode::class, $value);
+            $bytes = $value->bytes;
+            $bytes[3] = chr(ord($bytes[3]) ^ 0x01);
+
+            try {
+                OpenedStandardSecurityHandler::open((clone $encrypt)->set($key, new PdfStringNode($bytes)), self::ID, '');
+                self::fail("a corrupted /$key was accepted");
+            } catch (ProtectionProcessException $exception) {
+                self::assertStringContainsString('does not match /Perms (wrong key)', $exception->getMessage(), $key);
+            }
+        }
+
+        // /Perms is optional for readers, and /P is not required to agree with it.
+        self::assertInstanceOf(OpenedStandardSecurityHandler::class, OpenedStandardSecurityHandler::open(self::without($encrypt, 'Perms'), self::ID, ''));
+        self::assertInstanceOf(OpenedStandardSecurityHandler::class, OpenedStandardSecurityHandler::open((clone $encrypt)->set('P', new PdfRawNode('-3904')), self::ID, ''));
+    }
+
+    /**
+     * Revision 3 with a 40-bit key, /O written with either reading of algorithm 3 step c: re-hashing the first
+     * 5 bytes of each digest (qpdf) or the full 16-byte digest (the literal text, pdf.js).
+     */
+    public function test_opens_revision_3_short_keys_with_either_owner_key_derivation(): void
+    {
+        $encrypts = [
+            'first n bytes' => self::rc4Revision3With40BitKey(fullDigest: false),
+            'full digest' => self::rc4Revision3With40BitKey(fullDigest: true),
+        ];
+        self::assertNotEquals($encrypts['first n bytes']->get('O'), $encrypts['full digest']->get('O'));
+
+        foreach ($encrypts as $variant => $encrypt) {
+            $owner = $encrypt->get('O');
+            self::assertInstanceOf(PdfStringNode::class, $owner);
+            // Algorithm 1: RC4 with the first n + 5 bytes of MD5(file key, object number, generation).
+            $objectKey = substr(md5(self::rc4Revision3FileKey($owner->bytes).substr(pack('V', 7), 0, 3)."\0\0", true), 0, 10);
+            $cipher = StandardSecurityPrimitives::rc4($objectKey, 'payload');
+
+            foreach (['user', 'owner'] as $password) {
+                $opened = OpenedStandardSecurityHandler::open($encrypt, self::ID, $password);
+
+                self::assertSame('payload', $opened->decrypt($cipher, 7, 0), "$variant / $password");
+            }
+        }
+
+        $this->expectExceptionMessage('The password does not open this encrypted PDF.');
+        OpenedStandardSecurityHandler::open($encrypts['full digest'], self::ID, 'other');
+    }
+
+    private static function rc4Revision3With40BitKey(bool $fullDigest): PdfDictionaryNode
+    {
+        $ownerDigest = md5(StandardSecurityPrimitives::padPassword('owner'), true);
+        for ($i = 0; $i < 50; $i++) {
+            $ownerDigest = md5($fullDigest ? $ownerDigest : substr($ownerDigest, 0, 5), true);
+        }
+        $owner = StandardSecurityPrimitives::rc4Rounds(substr($ownerDigest, 0, 5), StandardSecurityPrimitives::padPassword('user'));
+        $user = StandardSecurityPrimitives::rc4Rounds(self::rc4Revision3FileKey($owner), md5(StandardSecurityPrimitives::PADDING.self::ID, true)).str_repeat("\0", 16);
+
+        return new PdfDictionaryNode([
+            ['Filter', new PdfRawNode('/Standard')],
+            ['V', new PdfRawNode('2')],
+            ['R', new PdfRawNode('3')],
+            ['Length', new PdfRawNode('40')],
+            ['O', new PdfStringNode($owner)],
+            ['U', new PdfStringNode($user)],
+            ['P', new PdfRawNode('-4')],
+        ]);
+    }
+
+    /**
+     * Algorithm 2: the 40-bit file key for the user password "user".
+     */
+    private static function rc4Revision3FileKey(string $owner): string
+    {
+        $digest = md5(StandardSecurityPrimitives::padPassword('user').$owner.pack('V', -4 & 0xFFFFFFFF).self::ID, true);
+        for ($i = 0; $i < 50; $i++) {
+            $digest = md5(substr($digest, 0, 5), true);
+        }
+
+        return substr($digest, 0, 5);
     }
 
     private static function without(PdfDictionaryNode $dictionary, string $key): PdfDictionaryNode

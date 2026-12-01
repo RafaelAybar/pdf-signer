@@ -66,7 +66,7 @@ final readonly class NativePdfSigningEngine implements PdfSigningEngineInterface
      * pdf-core reads PDFs in clear: an encrypted input is signed through its clear mirror, and the
      * signature revision is appended to it encrypted with the document key.
      */
-    private function openEncrypted(string $content, ?string $password): ?EncryptedPdfDocument
+    private function openEncrypted(string $content, #[\SensitiveParameter] ?string $password): ?EncryptedPdfDocument
     {
         if (preg_match('/\/Encrypt\b/', $content) !== 1) {
             return null;

@@ -32,7 +32,7 @@ final class EncryptedPdfDocument
      *
      * @throws ProtectionProcessException when the encryption is unsupported or the password does not open it
      */
-    public static function open(string $content, string $password = '', PdfObjectGraphReader $reader = new PdfObjectGraphReader): ?self
+    public static function open(string $content, #[\SensitiveParameter] string $password = '', PdfObjectGraphReader $reader = new PdfObjectGraphReader): ?self
     {
         $encryption = $reader->encryption($content);
         if ($encryption['encrypt'] === null) {

@@ -132,6 +132,29 @@ final class EncryptedPdfDocumentTest extends TestCase
         self::assertStringContainsString('/Type /Catalog', $document->plainMirror());
     }
 
+    public function test_failed_opens_keep_passwords_out_of_stack_traces(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            $documents = [
+                'AES-256' => self::document()->content(),
+                'RC4' => (string) file_get_contents(__DIR__.'/../Fixtures/encrypted/rc4-128-r3.pdf'),
+            ];
+            foreach ($documents as $name => $content) {
+                try {
+                    EncryptedPdfDocument::open($content, 'pw-leak-check');
+                    self::fail("$name: a wrong password opened the document");
+                } catch (ProtectionProcessException $exception) {
+                    self::assertStringNotContainsString('pw-leak-check', $exception->getTraceAsString(), $name);
+                    self::assertStringNotContainsString('pw-leak-check', print_r($exception->getTrace(), true), $name);
+                    self::assertStringContainsString('SensitiveParameterValue', print_r($exception->getTrace(), true), $name);
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $previous);
+        }
+    }
+
     private static function document(): EncryptedPdfDocument
     {
         return self::$document ??= EncryptedPdfDocument::open(

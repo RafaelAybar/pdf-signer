@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Application\DTO\ProtectionOptionsDto;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\EncryptedPdfDocument;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfEncryptedDocumentWriter;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\NativePdfProtectionApplier;
 use SignerPHP\PdfSigner\Tests\Support\PdfFixtureFactory;
@@ -214,6 +215,25 @@ final class NativePdfProtectionQpdfTest extends TestCase
 
         [$exitCode, $output] = $this->qpdf(['--check', '--password=user', $this->tempFile($protected)]);
         self::assertSame(0, $exitCode, $output);
+    }
+
+    /**
+     * qpdf converts revision 2–4 passwords to PDFDocEncoding, where "€", "—", "“" and "”" are not at
+     * their Latin-1 positions (ISO 32000-2 Annex D).
+     */
+    public function test_opens_revision_4_files_whose_passwords_qpdf_wrote_in_pdf_doc_encoding(): void
+    {
+        $input = $this->tempFile(PdfFixtureFactory::minimalPdf());
+        foreach (['AES-128' => ['--bits=128', '--use-aes=y'], 'RC4-128' => ['--bits=128', '--use-aes=n']] as $name => $options) {
+            $output = $this->tempFile('');
+            [$exitCode, $message] = $this->qpdf(['--allow-weak-crypto', '--encrypt', '--user-password=p€ss—“ok”', '--owner-password=dono€', ...$options, '--', $input, $output]);
+            self::assertSame(0, $exitCode, $message);
+
+            $content = (string) file_get_contents($output);
+            foreach (['p€ss—“ok”', 'dono€'] as $password) {
+                self::assertNotNull(EncryptedPdfDocument::open($content, $password), "$name / $password");
+            }
+        }
     }
 
     private function document(string $name): string

@@ -22,8 +22,8 @@ final class Aes256StandardSecurityHandler implements StandardSecurityHandlerInte
     private readonly string $permsEntry;
 
     public function __construct(
-        string $userPassword,
-        string $ownerPassword,
+        #[\SensitiveParameter] string $userPassword,
+        #[\SensitiveParameter] string $ownerPassword,
         private readonly int $permissions,
         private readonly bool $encryptMetadata,
     ) {

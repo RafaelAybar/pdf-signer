@@ -32,7 +32,7 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
      *
      * @throws ProtectionProcessException when the encryption is not supported or the password is wrong
      */
-    public static function open(PdfDictionaryNode $encrypt, string $firstDocumentId, string $password): self
+    public static function open(PdfDictionaryNode $encrypt, string $firstDocumentId, #[\SensitiveParameter] string $password): self
     {
         if ($encrypt->rawToken('Filter') !== '/Standard') {
             throw new ProtectionProcessException('Only the standard security handler is supported for encrypted PDFs.');
@@ -45,7 +45,7 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
         return match (true) {
             $version === 5 && $revision === 6 => self::openRevision6($encrypt, $password, $encryptMetadata),
             in_array($version, [1, 2], true) && in_array($revision, [2, 3], true) => self::openRevision2To4($encrypt, $firstDocumentId, $password, self::METHOD_RC4, $encryptMetadata),
-            $version === 4 && $revision === 4 => self::openRevision2To4($encrypt, $firstDocumentId, $password, self::cryptFilterMethod($encrypt), $encryptMetadata),
+            $version === 4 && $revision === 4 => self::openRevision2To4($encrypt, $firstDocumentId, $password, self::revision4CryptFilterMethod($encrypt), $encryptMetadata),
             default => throw new ProtectionProcessException(sprintf('Unsupported PDF encryption (/V %d /R %d).', $version, $revision)),
         };
     }
@@ -97,10 +97,15 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
     }
 
     /**
-     * Algorithm 2.A: the file key is unwrapped from /OE with the owner password or from /UE with the user password.
+     * Algorithm 2.A: the file key is unwrapped from /OE with the owner password or from /UE with the user password,
+     * then checked against /Perms when present (a /P that disagrees with /Perms is tolerated).
      */
-    private static function openRevision6(PdfDictionaryNode $encrypt, string $password, bool $encryptMetadata): self
+    private static function openRevision6(PdfDictionaryNode $encrypt, #[\SensitiveParameter] string $password, bool $encryptMetadata): self
     {
+        if (self::cryptFilterMethod($encrypt) !== self::METHOD_AESV3) {
+            throw new ProtectionProcessException('AES-256 encryption (/R 6) requires the AESV3 crypt filter.');
+        }
+
         $password = StandardSecurityPrimitives::prepareUtf8Password($password);
         $owner = self::stringEntry($encrypt, 'O');
         $user = self::stringEntry($encrypt, 'U');
@@ -124,6 +129,15 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
             throw new ProtectionProcessException('Could not unwrap the AES-256 file encryption key.');
         }
 
+        // Algorithm 13: /Perms decrypts, with the file key, to a block whose bytes 9–11 are "adb".
+        if ($encrypt->has('Perms')) {
+            $perms = self::stringEntry($encrypt, 'Perms');
+            $block = strlen($perms) < 16 ? null : StandardSecurityPrimitives::opensslDecrypt(substr($perms, 0, 16), 'aes-256-ecb', $fileKey, OPENSSL_ZERO_PADDING, '');
+            if ($block === null || substr($block, 9, 3) !== 'adb') {
+                throw new ProtectionProcessException('The AES-256 file encryption key does not match /Perms (wrong key).');
+            }
+        }
+
         return new self($encrypt, $fileKey, self::METHOD_AESV3, $encryptMetadata);
     }
 
@@ -131,7 +145,7 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
      * Algorithm 2 (file key from the user password), algorithm 7 (user password recovered from /O with the
      * owner password) and algorithms 4/5 (/U check).
      */
-    private static function openRevision2To4(PdfDictionaryNode $encrypt, string $firstDocumentId, string $password, string $method, bool $encryptMetadata): self
+    private static function openRevision2To4(PdfDictionaryNode $encrypt, string $firstDocumentId, #[\SensitiveParameter] string $password, string $method, bool $encryptMetadata): self
     {
         $revision = (int) $encrypt->rawToken('R');
         $keyLength = $revision === 2 ? 5 : intdiv((int) ($encrypt->rawToken('Length') ?? '40'), 8);
@@ -159,20 +173,53 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
 
         $padded = StandardSecurityPrimitives::padPassword($password);
         $fileKey = $fileKeyFor($padded);
-        if (! $matchesUser($fileKey)) {
-            $ownerKey = $revision >= 3
-                ? StandardSecurityPrimitives::iterateMd5(md5($padded, true), $keyLength)
-                : substr(md5($padded, true), 0, $keyLength);
+        if ($matchesUser($fileKey)) {
+            return new self($encrypt, $fileKey, $method, $encryptMetadata);
+        }
+
+        foreach (self::ownerKeyCandidates($padded, $revision, $keyLength) as $ownerKey) {
             $recoveredUser = $revision >= 3
                 ? StandardSecurityPrimitives::rc4Rounds($ownerKey, $owner, true)
                 : StandardSecurityPrimitives::rc4($ownerKey, $owner);
             $fileKey = $fileKeyFor($recoveredUser);
-            if (! $matchesUser($fileKey)) {
-                throw new ProtectionProcessException('The password does not open this encrypted PDF.');
+            if ($matchesUser($fileKey)) {
+                return new self($encrypt, $fileKey, $method, $encryptMetadata);
             }
         }
 
-        return new self($encrypt, $fileKey, $method, $encryptMetadata);
+        throw new ProtectionProcessException('The password does not open this encrypted PDF.');
+    }
+
+    /**
+     * Algorithm 3, steps a–d: the RC4 key that encrypts /O. For revision 3+ with keys shorter than 128 bits,
+     * writers differ in step c: some hash the first n bytes of each digest (as algorithm 2 does for the
+     * file key), others the full 16-byte digest, as the step literally says. Both are tried, in that order.
+     *
+     * @return list<string>
+     */
+    private static function ownerKeyCandidates(#[\SensitiveParameter] string $paddedOwnerPassword, int $revision, int $keyLength): array
+    {
+        $digest = md5($paddedOwnerPassword, true);
+        if ($revision < 3) {
+            return [substr($digest, 0, $keyLength)];
+        }
+
+        $candidates = [StandardSecurityPrimitives::iterateMd5($digest, $keyLength)];
+        if ($keyLength < 16) {
+            $candidates[] = StandardSecurityPrimitives::iterateMd5($digest, $keyLength, fullDigest: true);
+        }
+
+        return $candidates;
+    }
+
+    private static function revision4CryptFilterMethod(PdfDictionaryNode $encrypt): string
+    {
+        $method = self::cryptFilterMethod($encrypt);
+        if ($method === self::METHOD_AESV3) {
+            throw new ProtectionProcessException('The AESV3 crypt filter requires AES-256 encryption (/V 5 /R 6).');
+        }
+
+        return $method;
     }
 
     private static function cryptFilterMethod(PdfDictionaryNode $encrypt): string
@@ -189,6 +236,7 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
 
         return match ($method) {
             '/AESV2' => self::METHOD_AESV2,
+            '/AESV3' => self::METHOD_AESV3,
             '/V2' => self::METHOD_RC4,
             default => throw new ProtectionProcessException(sprintf('Unsupported crypt filter method %s.', $method ?? 'none')),
         };
