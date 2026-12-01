@@ -63,7 +63,7 @@ final class PdfObjectGraphReader
             }
 
             if (! $this->isStructuralObject($object)) {
-                $objects[$objectNumber] = $object;
+                $objects[$objectNumber] = $decryptor === null ? self::withoutIdentityCryptFilter($object) : $object;
             }
         }
 
@@ -349,13 +349,103 @@ final class PdfObjectGraphReader
             : self::decryptNode($object->value, $decrypt);
 
         $stream = $object->stream;
-        if ($stream !== null && $object->value instanceof PdfDictionaryNode) {
-            $type = $object->value->rawToken('Type');
-            $clear = $type === '/Metadata' && ! $decryptor->encryptMetadata;
-            $stream = $clear ? $stream : $decrypt($stream);
+        if ($stream !== null && $value instanceof PdfDictionaryNode) {
+            $crypt = self::cryptFilter($value, $object->objectNumber);
+            if ($crypt === null) {
+                $clear = $value->rawToken('Type') === '/Metadata' && ! $decryptor->encryptMetadata;
+                $stream = $clear ? $stream : $decrypt($stream);
+            } else {
+                [$name, $value] = $crypt;
+                if ($name !== '/Identity' && $name !== $decryptor->streamFilterName()) {
+                    throw self::unsupportedCryptFilter($name, $object->objectNumber);
+                }
+                $stream = $name === '/Identity' ? $stream : $decrypt($stream);
+            }
         }
 
         return new PdfIndirectObject($object->objectNumber, $object->generation, $value, $stream);
+    }
+
+    /**
+     * A clear document can only carry the /Identity crypt filter (§7.4.10), which leaves the data as is.
+     * It is dropped so that the document's own encryption applies to the stream once it is protected.
+     */
+    private static function withoutIdentityCryptFilter(PdfIndirectObject $object): PdfIndirectObject
+    {
+        $crypt = $object->stream !== null && $object->value instanceof PdfDictionaryNode ? self::cryptFilter($object->value, $object->objectNumber) : null;
+        if ($crypt === null) {
+            return $object;
+        }
+        if ($crypt[0] !== '/Identity') {
+            throw self::unsupportedCryptFilter($crypt[0], $object->objectNumber);
+        }
+
+        return new PdfIndirectObject($object->objectNumber, $object->generation, $crypt[1], $object->stream);
+    }
+
+    /**
+     * The crypt filter a stream names in its own /Filter (ISO 32000-2 §7.4.10), and the stream dictionary
+     * without it, so the filter is not applied again: its /Name in the matching /DecodeParms, /Identity
+     * when absent. The /Crypt filter has to come first, before any decoding filter.
+     *
+     * @return array{0: string, 1: PdfDictionaryNode}|null null when the stream has no /Crypt filter
+     */
+    private static function cryptFilter(PdfDictionaryNode $dictionary, int $objectNumber): ?array
+    {
+        $filter = $dictionary->get('Filter');
+        $filters = $filter instanceof PdfArrayNode ? $filter->items : ($filter === null ? [] : [$filter]);
+        $index = null;
+        foreach ($filters as $position => $item) {
+            if ($item instanceof PdfRawNode && $item->token === '/Crypt') {
+                $index = $position;
+                break;
+            }
+        }
+        if ($index === null) {
+            return null;
+        }
+        if ($index !== 0) {
+            throw new ProtectionProcessException(sprintf('Stream object %d applies the /Crypt filter after another filter.', $objectNumber));
+        }
+
+        $parameters = $dictionary->get('DecodeParms');
+        $parameter = $filter instanceof PdfArrayNode
+            ? ($parameters instanceof PdfArrayNode ? ($parameters->items[0] ?? null) : $parameters)
+            : $parameters;
+        if ($parameter instanceof PdfRawNode && $parameter->token === 'null') {
+            $parameter = null;
+        }
+        if ($parameter !== null && ! $parameter instanceof PdfDictionaryNode) {
+            throw new ProtectionProcessException(sprintf('Unsupported /DecodeParms of the /Crypt filter of stream object %d.', $objectNumber));
+        }
+        $name = $parameter?->get('Name') ?? new PdfRawNode('/Identity');
+        if (! $name instanceof PdfRawNode || ! str_starts_with($name->token, '/')) {
+            throw new ProtectionProcessException(sprintf('Invalid crypt filter /Name in stream object %d.', $objectNumber));
+        }
+
+        $remainingFilters = array_slice($filters, 1);
+        $remainingParameters = $parameters instanceof PdfArrayNode ? array_slice($parameters->items, 1) : [];
+        $entries = [];
+        foreach ($dictionary->entries() as [$key, $entry]) {
+            if ($key === 'Filter') {
+                if ($remainingFilters !== []) {
+                    $entries[] = [$key, new PdfArrayNode($remainingFilters)];
+                }
+            } elseif ($key === 'DecodeParms') {
+                if ($remainingFilters !== [] && $remainingParameters !== []) {
+                    $entries[] = [$key, new PdfArrayNode($remainingParameters)];
+                }
+            } else {
+                $entries[] = [$key, $entry];
+            }
+        }
+
+        return [$name->token, new PdfDictionaryNode($entries)];
+    }
+
+    private static function unsupportedCryptFilter(string $name, int $objectNumber): ProtectionProcessException
+    {
+        return new ProtectionProcessException(sprintf('Unsupported per-stream crypt filter %s in stream object %d.', $name, $objectNumber));
     }
 
     /**

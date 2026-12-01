@@ -7,10 +7,13 @@ namespace SignerPHP\PdfSigner\Tests\Integration;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Domain\Exception\ProtectionProcessException;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes128StandardSecurityHandler;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\EncryptedPdfDocument;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfDictionaryNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraphReader;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfStringNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\StandardSecurityHandlerInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\PdfDocumentPreparer;
 use SignerPHP\PdfSigner\Presentation\Signer;
 use SignerPHP\PdfSigner\Tests\Support\ProtectionPdfFixtures;
@@ -112,6 +115,42 @@ final class EncryptedPdfFixturesTest extends TestCase
         $signed = self::sign($content, '');
 
         self::assertNewObjectsAreNumberedFrom(7, $document->plainMirror(), substr($signed, strlen($content)));
+        $validation = Signer::validation()->withPdfContent($signed)->validate();
+        self::assertTrue($validation->allValid, (string) ($validation->entries[0]->reason ?? ''));
+        self::assertQpdfChecks($signed, '');
+    }
+
+    /**
+     * @return iterable<string, array{0: StandardSecurityHandlerInterface}>
+     */
+    public static function handlers(): iterable
+    {
+        yield 'AES-256' => [new Aes256StandardSecurityHandler('', 'owner-pw', -4, true)];
+        yield 'AES-128' => [new Aes128StandardSecurityHandler('', 'owner-pw', -4, true, ProtectionPdfFixtures::DOCUMENT_ID)];
+    }
+
+    /**
+     * ISO 32000-2 §7.4.10: a content stream whose own /Crypt filter is /Identity is stored in clear.
+     */
+    #[DataProvider('handlers')]
+    public function test_signs_a_document_with_an_identity_crypt_filter_stream(StandardSecurityHandlerInterface $handler): void
+    {
+        $content = ProtectionPdfFixtures::encrypted($handler, [
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            3 => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>',
+            4 => ['<< /Length %LENGTH% /Filter /Crypt /DecodeParms << /Name /Identity >> >>', "q\nQ\n", false],
+        ]);
+        self::assertStringContainsString("stream\nq\nQ\n\nendstream", $content);
+        $document = EncryptedPdfDocument::open($content);
+        self::assertNotNull($document);
+        $mirror = $document->plainMirror();
+        self::assertStringNotContainsString('/Crypt', $mirror);
+        self::assertSame("q\nQ\n", (new PdfObjectGraphReader)->read($mirror)->objects[4]->stream);
+
+        $signed = self::sign($content, '');
+
+        self::assertStringStartsWith($content, $signed);
         $validation = Signer::validation()->withPdfContent($signed)->validate();
         self::assertTrue($validation->allValid, (string) ($validation->entries[0]->reason ?? ''));
         self::assertQpdfChecks($signed, '');

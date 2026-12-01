@@ -28,6 +28,15 @@ final class OpenedStandardSecurityHandler implements StandardSecurityHandlerInte
     ) {}
 
     /**
+     * The name of the document's default stream crypt filter (/StmF, /V 4 and 5 only): a stream whose own
+     * /Crypt filter names it is decrypted as any other stream (ISO 32000-2 §7.4.10).
+     */
+    public function streamFilterName(): ?string
+    {
+        return in_array($this->encryptionDictionary->rawToken('V'), ['4', '5'], true) ? $this->encryptionDictionary->rawToken('StmF') : null;
+    }
+
+    /**
      * @param  string  $firstDocumentId  the first element of the trailer /ID
      *
      * @throws ProtectionProcessException when the encryption is not supported or the password is wrong
