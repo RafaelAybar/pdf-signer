@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace SignerPHP\PdfSigner\Infrastructure\Native\Service\Ocsp;
 
 /**
- * The X.509 fields OCSP needs: serial number (CertID), subject Name (issuerNameHash,
- * ResponderID byName) and subjectPublicKey bits (issuerKeyHash, ResponderID byKey).
+ * The X.509 fields OCSP needs: serial number and issuer Name (CertID of this certificate),
+ * subject Name (ResponderID byName) and subjectPublicKey bits (issuerKeyHash, ResponderID byKey).
+ * The issuer Name is kept exactly as encoded in the certificate, since RFC 6960 section 4.1.1
+ * hashes that field and not the issuing CA's own encoding of its subject.
  *
  * @internal
  */
@@ -14,6 +16,7 @@ final readonly class OcspCertificate
 {
     private function __construct(
         public string $serialNumberDer,
+        public string $issuerDer,
         public string $subjectDer,
         public string $publicKeyBits,
     ) {}
@@ -28,7 +31,7 @@ final readonly class OcspCertificate
             }
 
             // serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
-            if (count($fields) < 6 || $fields[4][0] !== OcspDer::SEQUENCE) {
+            if (count($fields) < 6 || $fields[2][0] !== OcspDer::SEQUENCE || $fields[4][0] !== OcspDer::SEQUENCE) {
                 return null;
             }
 
@@ -38,7 +41,7 @@ final readonly class OcspCertificate
                 return null;
             }
 
-            return new self(OcspDer::integer($fields[0][2]), $fields[4][2], substr($bits, 1));
+            return new self(OcspDer::integer($fields[0][2]), $fields[2][2], $fields[4][2], substr($bits, 1));
         } catch (\UnexpectedValueException) {
             return null;
         }

@@ -286,6 +286,30 @@ final class OcspResponseTest extends TestCase
         self::assertNull($request->findStatus($unsupportedHash));
     }
 
+    public function test_cert_id_is_the_one_the_openssl_client_builds(): void
+    {
+        if (! OcspTestPki::opensslAvailable()) {
+            self::markTestSkipped('The OpenSSL CLI is required for the test PKI.');
+        }
+        $pki = new OcspTestPki;
+
+        foreach (['leaf', 'leafReencodedIssuer'] as $name) {
+            $request = OcspRequest::forCertificate($pki->der($name), $pki->der('ca'));
+            self::assertNotNull($request);
+            // `openssl ocsp -issuer ca.pem -cert <name>.pem -no_nonce -reqout`: identical DER.
+            self::assertSame(bin2hex($pki->cliRequest($name, 'ca', 'sha1')), bin2hex($request->der), $name);
+        }
+
+        // issuerNameHash covers the issuer field of the certificate, not the CA's encoding of its subject.
+        $leaf = OcspCertificate::fromPem($pki->pem('leafReencodedIssuer'));
+        $ca = OcspCertificate::fromPem($pki->pem('ca'));
+        self::assertNotNull($leaf);
+        self::assertNotNull($ca);
+        self::assertNotSame($ca->subjectDer, $leaf->issuerDer);
+        self::assertStringContainsString(Der::octetString(sha1($leaf->issuerDer, true)), $request->der);
+        self::assertStringNotContainsString(sha1($ca->subjectDer, true), $request->der);
+    }
+
     public function test_request_requires_parseable_certificates(): void
     {
         $certificate = Der::sequence(Der::sequence(Der::tlv(0x02, "\x01").Der::sequence('')));

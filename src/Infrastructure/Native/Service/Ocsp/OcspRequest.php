@@ -49,7 +49,8 @@ final readonly class OcspRequest
 
         $certId = Der::sequence(
             Der::algorithmIdentifier('1.3.14.3.2.26')
-            .Der::octetString(sha1($issuer->subjectDer, true))
+            // RFC 6960 section 4.1.1: the hash of the issuer field of the target certificate.
+            .Der::octetString(sha1($certificate->issuerDer, true))
             .Der::octetString(sha1($issuer->publicKeyBits, true))
             .$certificate->serialNumberDer
         );
@@ -62,7 +63,7 @@ final readonly class OcspRequest
         return new self(
             der: Der::sequence(Der::sequence(Der::sequence(Der::sequence($certId)).$extensions)),
             nonce: $nonce,
-            issuerNameDer: $issuer->subjectDer,
+            issuerNameDer: $certificate->issuerDer,
             issuerPublicKey: $issuer->publicKeyBits,
             serialNumberDer: $certificate->serialNumberDer,
         );

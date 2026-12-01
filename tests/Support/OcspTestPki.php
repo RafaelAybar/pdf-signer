@@ -62,6 +62,19 @@ final class OcspTestPki
         $this->issue('responderWithoutEku', 'OCSP Responder Without EKU', 'ca', 'v3_no_eku', 7);
         $this->issue('rogueRoot', 'OCSP Test Root', null, 'v3_ca', 1);
         $this->issue('rogueCa', 'OCSP Test Issuing CA', 'rogueRoot', 'v3_ca', 2);
+
+        // Bridge CA known both as a self-signed root and as a cross-certificate (same name and
+        // key) issued by a root that is not part of the signer's chain.
+        $this->issue('absentRoot', 'OCSP Absent Root', null, 'v3_ca', 1);
+        $this->issue('bridgeSelf', 'OCSP Bridge CA', null, 'v3_ca', 1);
+        $this->issue('bridgeCross', 'OCSP Bridge CA', 'absentRoot', 'v3_ca', 2, reuseKeyOf: 'bridgeSelf');
+        $this->issue('bridgedCa', 'OCSP Bridged Issuing CA', 'bridgeSelf', 'v3_ca', 3);
+        $this->issue('bridgedLeaf', 'Bridged Signer', 'bridgedCa', 'v3_leaf', 4);
+
+        // A signer whose issuer field encodes the CA name as a PrintableString while the CA's own
+        // subject uses a UTF8String: same name, different bytes.
+        $this->issue('leafReencodedIssuer', 'Reencoded Issuer Signer', 'ca', 'v3_leaf', 8);
+        $this->reencodeIssuerName('leafReencodedIssuer', 'ca', 'OCSP Test Issuing CA');
     }
 
     public function __destruct()
@@ -275,7 +288,7 @@ final class OcspTestPki
         return (string) hex2bin(strlen($serial) % 2 === 1 ? '0'.$serial : $serial);
     }
 
-    private function issue(string $name, string $commonName, ?string $issuer, string $section, int $serial): void
+    private function issue(string $name, string $commonName, ?string $issuer, string $section, int $serial, ?string $reuseKeyOf = null): void
     {
         $options = [
             'config' => $this->path('openssl.cnf'),
@@ -284,7 +297,7 @@ final class OcspTestPki
             'private_key_type' => OPENSSL_KEYTYPE_RSA,
             'x509_extensions' => $section,
         ];
-        $key = openssl_pkey_new($options);
+        $key = $reuseKeyOf === null ? openssl_pkey_new($options) : openssl_pkey_get_private($this->keys[$reuseKeyOf]);
         $csr = openssl_csr_new(['commonName' => $commonName], $key, $options);
         $certificate = openssl_csr_sign(
             $csr,
@@ -301,6 +314,32 @@ final class OcspTestPki
         $this->keys[$name] = $keyPem;
         file_put_contents($this->path($name.'.pem'), $pem);
         file_put_contents($this->path($name.'.key'), $keyPem);
+    }
+
+    /**
+     * Rewrites the issuer commonName of $name from UTF8String to PrintableString and signs the
+     * certificate again with $issuer's key.
+     */
+    private function reencodeIssuerName(string $name, string $issuer, string $commonName): void
+    {
+        [, $certificate] = Der::readTlvStrict(self::pemToDer($this->certificates[$name]));
+        [, , $tbsEnd] = Der::readTlvStrict($certificate);
+        $utf8 = "\x06\x03\x55\x04\x03\x0C".chr(strlen($commonName)).$commonName;
+        $tbs = substr($certificate, 0, $tbsEnd);
+        // The first commonName of the TBSCertificate is the issuer's.
+        $position = strpos($tbs, $utf8);
+        if ($position === false) {
+            throw new \RuntimeException('Issuer commonName not found.');
+        }
+        $tbs[$position + 5] = "\x13";
+        openssl_sign($tbs, $signature, $this->keys[$issuer], 'sha256');
+        [, $algorithm] = Der::readTlvStrict($certificate, $tbsEnd);
+
+        $pem = "-----BEGIN CERTIFICATE-----\n"
+            .chunk_split(base64_encode(Der::sequence($tbs.Der::sequence($algorithm).Der::tlv(0x03, "\x00".$signature))), 64, "\n")
+            ."-----END CERTIFICATE-----\n";
+        $this->certificates[$name] = $pem;
+        file_put_contents($this->path($name.'.pem'), $pem);
     }
 
     private function path(string $file): string
