@@ -8,7 +8,8 @@ use SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\SignatureCertificateCollectorInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\TimeAwareSignatureTrustVerifierInterface;
-use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\CmsSignedData;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509PathValidator;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\SignatureTrustVerification;
 
 final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignatureTrustVerifierInterface
@@ -16,7 +17,11 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
     public function __construct(
         private SignatureCertificateCollectorInterface $certificateCollector = new OpenSslCmsCertificateCollector,
         private IcpBrasilTrustAnchorBundleProvider $trustAnchorBundleProvider = new IcpBrasilTrustAnchorBundleProvider,
-        private ProcessRunnerInterface $processRunner = new ShellProcessRunner,
+        /**
+         * @deprecated Unused since certificate chain validation is native PHP; kept for constructor compatibility.
+         */
+        private ?ProcessRunnerInterface $processRunner = null,
+        private X509PathValidator $pathValidator = new X509PathValidator,
     ) {}
 
     public function verify(string $signatureHex, SignatureValidationOptionsDto $options): SignatureTrustVerification
@@ -25,7 +30,7 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
     }
 
     /**
-     * Validates the chain at $validationTime (openssl verify -attime) instead of now.
+     * Validates the chain at $validationTime (e.g. a timestamp's genTime) instead of now.
      */
     public function verifyAt(string $signatureHex, SignatureValidationOptionsDto $options, \DateTimeImmutable $validationTime): SignatureTrustVerification
     {
@@ -53,63 +58,20 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
             return new SignatureTrustVerification(false, 'Could not identify signer certificate from CMS payload.');
         }
 
-        $leafPem = $this->derToPem($certificatesDer[$signerIndex]);
-        if ($leafPem === null) {
-            return new SignatureTrustVerification(false, 'Could not decode signer certificate from CMS payload.');
-        }
+        $trustStoreContents = @file_get_contents($trustStore);
+        $trustedDer = is_string($trustStoreContents) ? X509PathValidator::certificatesFromBundle($trustStoreContents) : [];
 
-        $chainPem = '';
-        $others = $certificatesDer;
-        unset($others[$signerIndex]);
-        foreach ($others as $certDer) {
-            $pem = $this->derToPem($certDer);
-            if ($pem !== null) {
-                $chainPem .= $pem;
-            }
-        }
+        $untrustedDer = $certificatesDer;
+        unset($untrustedDer[$signerIndex]);
 
-        $tmpDir = sys_get_temp_dir();
-        $leafFile = tempnam($tmpDir, 'pdf-sig-leaf');
-        if ($leafFile === false) {
-            return new SignatureTrustVerification(false, 'Could not create temporary file for signer certificate.');
-        }
+        $error = $this->pathValidator->validate(
+            $certificatesDer[$signerIndex],
+            $untrustedDer,
+            $trustedDer,
+            $validationTime ?? new \DateTimeImmutable,
+        );
 
-        file_put_contents($leafFile, $leafPem);
-
-        $chainFile = null;
-        if ($chainPem !== '') {
-            $chainFile = tempnam($tmpDir, 'pdf-sig-chain');
-            if ($chainFile !== false) {
-                file_put_contents($chainFile, $chainPem);
-            }
-        }
-
-        try {
-            $command = sprintf(
-                'openssl verify -CAfile %s%s%s %s',
-                escapeshellarg($trustStore),
-                $chainFile !== null ? ' -untrusted '.escapeshellarg($chainFile) : '',
-                $validationTime !== null ? ' -attime '.$validationTime->getTimestamp() : '',
-                escapeshellarg($leafFile),
-            );
-
-            $result = $this->processRunner->run($command);
-            if (! $result->succeeded()) {
-                $message = trim($result->outputAsString());
-                if ($message === '') {
-                    $message = 'OpenSSL verify failed for signer certificate chain.';
-                }
-
-                return new SignatureTrustVerification(false, $message);
-            }
-
-            return new SignatureTrustVerification(true);
-        } finally {
-            @unlink($leafFile);
-            if ($chainFile !== null) {
-                @unlink($chainFile);
-            }
-        }
+        return new SignatureTrustVerification($error === null, $error);
     }
 
     private function resolveTrustStore(SignatureValidationOptionsDto $options): ?string
@@ -155,37 +117,17 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
     private function signerCertificateIndex(string $signatureHex, array $certificatesDer): ?int
     {
         try {
-            if ($signatureHex === '' || strlen($signatureHex) % 2 !== 0 || ! ctype_xdigit($signatureHex)) {
-                return null;
-            }
-            $cms = (string) hex2bin($signatureHex);
-            [, $contentInfo] = Der::readTlvStrict($cms);
-            [, , $offset] = Der::readTlvStrict($contentInfo);
-            [, $explicit] = Der::readTlvStrict($contentInfo, $offset);
-            [, $signedData] = Der::readTlvStrict($explicit);
-
-            // version, digestAlgorithms, encapContentInfo, [0] certificates?, [1] crls?, signerInfos
-            $offset = 0;
-            for ($field = 0; $field < 3; $field++) {
-                [, , $offset] = Der::readTlvStrict($signedData, $offset);
-            }
-            do {
-                [$tag, $value, $next] = Der::readTlvStrict($signedData, $offset);
-                $offset = $next;
-            } while ($tag === 0xA0 || $tag === 0xA1);
-
-            [, $signerInfo] = Der::readTlvStrict($value);
-            [, , $offset] = Der::readTlvStrict($signerInfo);
-            [$sidTag, $sid, $sidEnd] = Der::readTlvStrict($signerInfo, $offset);
-            $sidDer = substr($signerInfo, $offset, $sidEnd - $offset);
-        } catch (\Throwable) {
+            $signerInfo = CmsSignedData::fromHex($signatureHex)->signerInfos[0] ?? null;
+        } catch (\UnexpectedValueException) {
+            return null;
+        }
+        if ($signerInfo === null) {
             return null;
         }
 
         $match = null;
         foreach ($certificatesDer as $index => $certificateDer) {
-            if (($sidTag === 0x30 && $this->issuerAndSerial($certificateDer) === $sidDer)
-                || ($sidTag === 0x80 && $this->subjectKeyIdentifier($certificateDer) === $sid)) {
+            if ($signerInfo->identifiesCertificate($certificateDer)) {
                 if ($match !== null && $certificatesDer[$match] !== $certificateDer) {
                     return null;
                 }
@@ -194,34 +136,6 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
         }
 
         return $match;
-    }
-
-    /**
-     * DER of IssuerAndSerialNumber { issuer Name, serialNumber } built from the certificate's TBS.
-     */
-    private function issuerAndSerial(string $certificateDer): ?string
-    {
-        try {
-            [, $certificate] = Der::readTlvStrict($certificateDer);
-            [, $tbs] = Der::readTlvStrict($certificate);
-            [$tag, , $offset] = Der::readTlvStrict($tbs);
-            $serialStart = $tag === 0xA0 ? $offset : 0;
-            [, , $serialEnd] = Der::readTlvStrict($tbs, $serialStart);
-            [, , $algorithmEnd] = Der::readTlvStrict($tbs, $serialEnd);
-            [, , $issuerEnd] = Der::readTlvStrict($tbs, $algorithmEnd);
-        } catch (\Throwable) {
-            return null;
-        }
-
-        return Der::sequence(substr($tbs, $algorithmEnd, $issuerEnd - $algorithmEnd).substr($tbs, $serialStart, $serialEnd - $serialStart));
-    }
-
-    private function subjectKeyIdentifier(string $certificateDer): ?string
-    {
-        $parsed = @openssl_x509_parse((string) $this->derToPem($certificateDer));
-        $ski = is_array($parsed) ? ($parsed['extensions']['subjectKeyIdentifier'] ?? null) : null;
-
-        return is_string($ski) ? (string) hex2bin(str_replace(':', '', $ski)) : null;
     }
 
     private function derToPem(string $der): ?string

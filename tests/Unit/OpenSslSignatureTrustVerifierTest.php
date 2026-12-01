@@ -10,21 +10,23 @@ use SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\HttpClientInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\SignatureCertificateCollectorInterface;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\CmsSignedData;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\DetachedCmsAssembler;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509Certificate;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509PathValidator;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\IcpBrasilTrustAnchorBundleProvider;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\LocalPrivateKeySignatureProvider;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\NativeFunctionOverrideState;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\OpenSslSignatureTrustVerifier;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\HttpResponse;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\ProcessResult;
+use SignerPHP\PdfSigner\Tests\Support\CmsTestFactory;
 use SignerPHP\PdfSigner\Tests\Support\Pkcs12Fixture;
 
 final class OpenSslSignatureTrustVerifierTest extends TestCase
 {
     protected function tearDown(): void
     {
-        NativeFunctionOverrideState::$forceTempnamFailure = false;
         NativeFunctionOverrideState::$forceIsFileFalse = false;
     }
 
@@ -140,10 +142,73 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
             'odd length' => ['ABC'],
             'not hexadecimal' => ['NOPE'],
             'malformed DER' => ['ABCD'],
+            'no SignerInfo' => [bin2hex(CmsTestFactory::mapSignedDataFields(CmsTestFactory::sign('data'), static function (array $fields): array {
+                $fields[count($fields) - 1] = "\x31\x00";
+
+                return $fields;
+            }))],
         ];
     }
 
-    public function test_verify_returns_default_message_when_openssl_fails_without_output(): void
+    public function test_verify_validates_a_real_chain_natively_without_running_processes(): void
+    {
+        $pki = $this->chainFixture();
+
+        try {
+            $verifier = new OpenSslSignatureTrustVerifier($pki['collector'], processRunner: new class implements ProcessRunnerInterface
+            {
+                public function run(string $command): ProcessResult
+                {
+                    throw new \LogicException('Chain validation must not run external processes: '.$command);
+                }
+            });
+            $options = new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $pki['dir'].'/root.crt');
+
+            $result = $verifier->verify($pki['signatureHex'], $options);
+            self::assertTrue($result->valid, (string) $result->message);
+            self::assertNull($result->message);
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
+    }
+
+    public function test_verify_at_validates_the_chain_at_the_given_time(): void
+    {
+        $pki = $this->chainFixture('20200101000000Z', '20210101000000Z');
+
+        try {
+            $verifier = new OpenSslSignatureTrustVerifier($pki['collector']);
+            $options = new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $pki['dir'].'/root.crt');
+
+            $atGenTime = $verifier->verifyAt($pki['signatureHex'], $options, new \DateTimeImmutable('2020-06-15T12:00:00Z'));
+            $today = $verifier->verify($pki['signatureHex'], $options);
+
+            self::assertTrue($atGenTime->valid, (string) $atGenTime->message);
+            self::assertFalse($today->valid, 'regular signatures keep the current time');
+            self::assertSame('certificate has expired (depth 0: /CN=Verifier Leaf)', $today->message);
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
+    }
+
+    public function test_verify_reports_a_missing_intermediate(): void
+    {
+        $pki = $this->chainFixture(withIntermediate: false);
+
+        try {
+            $result = (new OpenSslSignatureTrustVerifier($pki['collector']))->verify(
+                $pki['signatureHex'],
+                new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $pki['dir'].'/root.crt'),
+            );
+
+            self::assertFalse($result->valid);
+            self::assertSame('unable to get local issuer certificate (depth 0: /CN=Verifier Leaf)', $result->message);
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
+    }
+
+    public function test_verify_reports_an_unreadable_trust_store(): void
     {
         [$signatureHex, $signerDer] = $this->signingFixture();
         $collector = new class($signerDer) implements SignatureCertificateCollectorInterface
@@ -156,153 +221,135 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
             }
         };
 
-        $runner = new class implements ProcessRunnerInterface
-        {
-            public function run(string $command): ProcessResult
-            {
-                return new ProcessResult(1, []);
-            }
-        };
-
-        $trustStore = tempnam(sys_get_temp_dir(), 'trust-store');
-        self::assertNotFalse($trustStore);
-        file_put_contents($trustStore, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
-
-        try {
-            $verifier = new OpenSslSignatureTrustVerifier($collector, processRunner: $runner);
-            $result = $verifier->verify($signatureHex, new SignatureValidationOptionsDto(
-                checkTrustChain: true,
-                trustStorePath: $trustStore,
-            ));
-
-            self::assertFalse($result->valid);
-            self::assertSame('OpenSSL verify failed for signer certificate chain.', $result->message);
-        } finally {
-            @unlink($trustStore);
-        }
-    }
-
-    public function test_verify_returns_valid_when_openssl_succeeds_and_chain_is_present(): void
-    {
-        [$signatureHex, $signerDer] = $this->signingFixture();
-        $collector = new class($signerDer) implements SignatureCertificateCollectorInterface
-        {
-            public function __construct(private readonly string $signerDer) {}
-
-            public function collectDerCertificates(string $signatureHex): array
-            {
-                return [$this->signerDer, 'intermediate-der'];
-            }
-        };
-
-        $runner = new class implements ProcessRunnerInterface
-        {
-            public string $command = '';
-
-            public function run(string $command): ProcessResult
-            {
-                $this->command = $command;
-
-                return new ProcessResult(0, ['ok']);
-            }
-        };
-
-        $trustStore = tempnam(sys_get_temp_dir(), 'trust-store');
-        self::assertNotFalse($trustStore);
-        file_put_contents($trustStore, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
-
-        try {
-            $verifier = new OpenSslSignatureTrustVerifier($collector, processRunner: $runner);
-            $result = $verifier->verify($signatureHex, new SignatureValidationOptionsDto(
-                checkTrustChain: true,
-                trustStorePath: $trustStore,
-            ));
-
-            self::assertTrue($result->valid);
-            self::assertStringContainsString('openssl verify -CAfile', $runner->command);
-            self::assertStringContainsString(' -untrusted ', $runner->command);
-        } finally {
-            @unlink($trustStore);
-        }
-    }
-
-    public function test_verify_at_validates_the_chain_at_the_given_time(): void
-    {
-        [$signatureHex, $signerDer] = $this->signingFixture();
-        $collector = new class($signerDer) implements SignatureCertificateCollectorInterface
-        {
-            public function __construct(private readonly string $signerDer) {}
-
-            public function collectDerCertificates(string $signatureHex): array
-            {
-                return [$this->signerDer, ''];
-            }
-        };
-
-        $runner = new class implements ProcessRunnerInterface
-        {
-            /** @var list<string> */
-            public array $commands = [];
-
-            public function run(string $command): ProcessResult
-            {
-                $this->commands[] = $command;
-
-                return new ProcessResult(0, ['ok']);
-            }
-        };
-
         $trustStore = (string) tempnam(sys_get_temp_dir(), 'trust-store');
         file_put_contents($trustStore, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
 
         try {
-            $verifier = new OpenSslSignatureTrustVerifier($collector, processRunner: $runner);
-            $options = new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $trustStore);
+            $result = (new OpenSslSignatureTrustVerifier($collector))->verify(
+                $signatureHex,
+                new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $trustStore),
+            );
 
-            $verifier->verifyAt($signatureHex, $options, new \DateTimeImmutable('2020-06-15T12:00:00Z'));
-            $verifier->verify($signatureHex, $options);
-
-            self::assertStringContainsString(' -attime 1592222400 ', $runner->commands[0]);
-            self::assertStringNotContainsString(' -untrusted ', $runner->commands[0], 'empty certificates must not be sent to OpenSSL');
-            self::assertStringNotContainsString('-attime', $runner->commands[1], 'regular signatures keep the current time');
+            self::assertFalse($result->valid);
+            self::assertSame('Trust store does not contain any readable certificate.', $result->message);
         } finally {
             @unlink($trustStore);
         }
     }
 
+    /**
+     * Root -> Intermediate -> "Verifier Leaf" issued with `openssl ca`, and a CMS signed by the leaf
+     * whose certificates SET lists the intermediate (when requested) before the leaf.
+     *
+     * @return array{dir: string, signatureHex: string, collector: SignatureCertificateCollectorInterface}
+     */
+    private function chainFixture(string $leafNotBefore = '20150101000000Z', string $leafNotAfter = '20450101000000Z', bool $withIntermediate = true): array
+    {
+        $dir = sys_get_temp_dir().'/trust-chain-'.bin2hex(random_bytes(4));
+        mkdir($dir.'/newcerts', 0777, true);
+        touch($dir.'/index.txt');
+        file_put_contents($dir.'/serial', "1000\n");
+        file_put_contents($dir.'/ca.cnf', implode("\n", [
+            '[req]', 'distinguished_name = dn', '[dn]',
+            '[ca]', 'default_ca = test_ca',
+            '[test_ca]', 'dir = '.$dir, 'database = $dir/index.txt', 'new_certs_dir = $dir/newcerts',
+            'serial = $dir/serial', 'default_md = sha256', 'policy = any', 'unique_subject = no',
+            '[any]', 'commonName = supplied',
+            '[v3_ca]', 'basicConstraints = critical, CA:TRUE', 'keyUsage = critical, keyCertSign, cRLSign',
+            '[v3_leaf]', 'basicConstraints = critical, CA:FALSE', 'keyUsage = critical, digitalSignature', '',
+        ]));
+        $newKey = '-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes';
+        $certfile = $withIntermediate ? '-certfile int.crt' : '';
+        exec('(set -e; cd '.escapeshellarg($dir).<<<SH
+            ;
+            openssl req -new $newKey -keyout root.key -out root.csr -subj /CN=Verifier-Root -config ca.cnf
+            openssl ca -batch -selfsign -config ca.cnf -keyfile root.key -in root.csr -out root.crt -extensions v3_ca -startdate 20150101000000Z -enddate 20450101000000Z -notext
+            openssl req -new $newKey -keyout int.key -out int.csr -subj /CN=Verifier-Intermediate -config ca.cnf
+            openssl ca -batch -config ca.cnf -cert root.crt -keyfile root.key -in int.csr -out int.crt -extensions v3_ca -startdate 20150101000000Z -enddate 20450101000000Z -notext
+            openssl req -new $newKey -keyout leaf.key -out leaf.csr -subj "/CN=Verifier Leaf" -config ca.cnf
+            openssl ca -batch -config ca.cnf -cert int.crt -keyfile int.key -in leaf.csr -out leaf.crt -extensions v3_leaf -startdate $leafNotBefore -enddate $leafNotAfter -notext
+            printf data > d
+            openssl cms -sign -binary -nodetach -outform DER -signer leaf.crt -inkey leaf.key $certfile -in d -out t.der
+            SH.') 2>&1', $output, $exitCode);
+        self::assertSame(0, $exitCode, implode("\n", $output));
+
+        $certificatesDer = [];
+        foreach ($withIntermediate ? ['int', 'leaf'] : ['leaf'] as $name) {
+            $certificatesDer[] = X509PathValidator::certificatesFromBundle((string) file_get_contents("$dir/$name.crt"))[0];
+        }
+
+        return [
+            'dir' => $dir,
+            'signatureHex' => bin2hex((string) file_get_contents("$dir/t.der")),
+            'collector' => new class($certificatesDer) implements SignatureCertificateCollectorInterface
+            {
+                /** @param list<string> $certificatesDer */
+                public function __construct(private readonly array $certificatesDer) {}
+
+                public function collectDerCertificates(string $signatureHex): array
+                {
+                    return $this->certificatesDer;
+                }
+            },
+        ];
+    }
+
     public function test_verify_uses_the_signer_certificate_even_when_the_ca_is_listed_first(): void
     {
-        self::assertSame('Order-Signer', $this->leafSubjectPassedToOpenSsl('', ['ca', 's']));
+        self::assertSame('Order-Signer', $this->trustedSignerSubject('', ['ca', 's']));
     }
 
     public function test_verify_matches_a_signer_identified_by_subject_key_identifier(): void
     {
-        self::assertSame('Order-Signer', $this->leafSubjectPassedToOpenSsl('-keyid', ['ca', 's']));
+        self::assertSame('Order-Signer', $this->trustedSignerSubject('-keyid', ['ca', 's']));
     }
 
     public function test_verify_rejects_when_no_certificate_matches_the_signer(): void
     {
-        self::assertSame('', $this->leafSubjectPassedToOpenSsl('', ['ca'], expectValid: false));
+        self::assertSame('', $this->trustedSignerSubject('', ['ca'], expectValid: false));
     }
 
     public function test_verify_rejects_ambiguous_subject_key_identifiers(): void
     {
-        self::assertSame('', $this->leafSubjectPassedToOpenSsl('-keyid', ['ca', 's', 'same-ski'], expectValid: false));
+        self::assertSame('', $this->trustedSignerSubject('-keyid', ['ca', 's', 'same-ski'], expectValid: false));
+    }
+
+    public function test_verify_identifies_the_signer_of_a_ber_encoded_cms(): void
+    {
+        // `openssl cms -stream` output: indefinite lengths throughout. Its self-signed signer is the trust anchor.
+        $cms = CmsTestFactory::fixture('rsa-ber-stream.der');
+        $certificates = CmsSignedData::fromDer($cms)->certificates;
+        self::assertCount(1, $certificates);
+
+        $trustStore = (string) tempnam(sys_get_temp_dir(), 'trust-store');
+        file_put_contents($trustStore, "-----BEGIN CERTIFICATE-----\n".chunk_split(base64_encode($certificates[0]), 64, "\n")."-----END CERTIFICATE-----\n");
+
+        try {
+            $result = (new OpenSslSignatureTrustVerifier)->verify(
+                bin2hex($cms),
+                new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $trustStore),
+            );
+
+            self::assertTrue($result->valid, (string) $result->message);
+        } finally {
+            @unlink($trustStore);
+        }
     }
 
     public function test_verify_skips_undecodable_certificates_while_matching_the_signer(): void
     {
-        self::assertSame('Order-Signer', $this->leafSubjectPassedToOpenSsl('', ['garbage', 'ca', 's']));
+        self::assertSame('Order-Signer', $this->trustedSignerSubject('', ['garbage', 'ca', 's']));
     }
 
     /**
      * Signs with a self-signed leaf, offers the verifier the listed certificates in that order
-     * ('ca', 's' for the signer, 'garbage' for undecodable DER), and returns the CN of the
-     * certificate that the verifier hands to `openssl verify` as the leaf.
+     * ('ca', 's' for the signer, 'garbage' for undecodable DER) and trusts only the signer's own
+     * certificate, so the chain validates only when the verifier picked the signer as the leaf.
+     * Returns the CN of the trusted signer on success, '' otherwise.
      *
      * @param  list<string>  $certificates
      */
-    private function leafSubjectPassedToOpenSsl(string $signFlags, array $certificates, bool $expectValid = true): string
+    private function trustedSignerSubject(string $signFlags, array $certificates, bool $expectValid = true): string
     {
         $dir = sys_get_temp_dir().'/trust-order-'.bin2hex(random_bytes(4));
         mkdir($dir);
@@ -314,20 +361,6 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
             .' && openssl req -x509 -key s.key -out same-ski.crt -subj /CN=Order-Other -days 1 -config x509.cnf -extensions v3 2>&1'
             ." && printf data > d && openssl cms -sign -binary -nodetach -outform DER $signFlags -signer s.crt -inkey s.key -certfile ca.crt -in d -out t.der 2>&1", $output, $exitCode);
         self::assertSame(0, $exitCode, implode("\n", $output));
-
-        $runner = new class implements ProcessRunnerInterface
-        {
-            public string $leafSubject = '';
-
-            public function run(string $command): ProcessResult
-            {
-                preg_match("/'([^']+)'$/", $command, $leaf);
-                $parsed = openssl_x509_parse((string) file_get_contents($leaf[1] ?? ''));
-                $this->leafSubject = is_array($parsed) ? (string) ($parsed['subject']['CN'] ?? '') : '';
-
-                return new ProcessResult(0, ['ok']);
-            }
-        };
 
         $certificatesDer = [];
         foreach ($certificates as $name) {
@@ -347,49 +380,23 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
         };
 
         try {
-            $result = (new OpenSslSignatureTrustVerifier($collector, processRunner: $runner))->verify(
+            $result = (new OpenSslSignatureTrustVerifier($collector))->verify(
                 bin2hex((string) file_get_contents("$dir/t.der")),
-                new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: "$dir/ca.crt"),
+                new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: "$dir/s.crt"),
             );
 
             self::assertSame($expectValid, $result->valid, (string) $result->message);
+            if (! $result->valid) {
+                self::assertSame('Could not identify signer certificate from CMS payload.', $result->message);
 
-            return $runner->leafSubject;
+                return '';
+            }
+
+            $parsed = openssl_x509_parse((string) file_get_contents("$dir/s.crt"));
+
+            return is_array($parsed) ? (string) ($parsed['subject']['CN'] ?? '') : '';
         } finally {
             exec('rm -rf '.$d);
-        }
-    }
-
-    public function test_verify_returns_invalid_when_temp_file_cannot_be_created(): void
-    {
-        NativeFunctionOverrideState::$forceTempnamFailure = true;
-
-        [$signatureHex, $signerDer] = $this->signingFixture();
-        $collector = new class($signerDer) implements SignatureCertificateCollectorInterface
-        {
-            public function __construct(private readonly string $signerDer) {}
-
-            public function collectDerCertificates(string $signatureHex): array
-            {
-                return [$this->signerDer];
-            }
-        };
-
-        $trustStore = tempnam(sys_get_temp_dir(), 'trust-store');
-        self::assertNotFalse($trustStore);
-        file_put_contents($trustStore, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
-
-        try {
-            $verifier = new OpenSslSignatureTrustVerifier($collector);
-            $result = $verifier->verify($signatureHex, new SignatureValidationOptionsDto(
-                checkTrustChain: true,
-                trustStorePath: $trustStore,
-            ));
-
-            self::assertFalse($result->valid);
-            self::assertStringContainsString('temporary file', (string) $result->message);
-        } finally {
-            @unlink($trustStore);
         }
     }
 

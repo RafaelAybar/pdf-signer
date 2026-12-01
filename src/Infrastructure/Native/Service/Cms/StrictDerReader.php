@@ -27,21 +27,46 @@ final class StrictDerReader
     }
 
     /**
-     * Reads the consecutive elements that must fill all of $contents (a constructed value).
+     * Reads the consecutive elements that must fill all of $contents (a constructed value). With
+     * $max, reading stops with an error as soon as one more element is found, so a hostile value
+     * made of many tiny elements cannot be expanded into a large array.
      *
      * @return list<array{0:int,1:string,2:string}> tag, value and the element's full encoding
      */
-    public static function children(string $contents): array
+    public static function children(string $contents, ?int $max = null): array
     {
         $children = [];
         $offset = 0;
         while ($offset < strlen($contents)) {
+            if ($max !== null && count($children) >= $max) {
+                throw new \UnexpectedValueException(sprintf('DER value has more than %d elements.', $max));
+            }
+
             [$tag, $value, $next] = self::read($contents, $offset);
             $children[] = [$tag, $value, substr($contents, $offset, $next - $offset)];
             $offset = $next;
         }
 
         return $children;
+    }
+
+    /**
+     * Whether $contents is a valid DER INTEGER value (X.690 §8.3.2): at least one octet, and no
+     * redundant leading octet (0x00 before an octet below 0x80, or 0xFF before one of 0x80 or more).
+     */
+    public static function isInteger(string $contents): bool
+    {
+        if ($contents === '') {
+            return false;
+        }
+        if (strlen($contents) === 1) {
+            return true;
+        }
+
+        $first = ord($contents[0]);
+        $second = ord($contents[1]);
+
+        return ! (($first === 0x00 && $second < 0x80) || ($first === 0xFF && $second >= 0x80));
     }
 
     /**
