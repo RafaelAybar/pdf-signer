@@ -6,6 +6,7 @@ namespace SignerPHP\PdfSigner\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509PathValidator;
 
 /**
@@ -193,6 +194,49 @@ final class X509PathValidatorTest extends TestCase
         self::assertNull($validator->validate(self::$certs['leaf'], [], [self::$certs['int']], new \DateTimeImmutable));
     }
 
+    public function test_matches_issuer_names_as_openssl_canonicalizes_them(): void
+    {
+        $caKey = self::ecKey();
+        $caSubject = self::distinguishedName([['2.5.4.6', 0x13, 'BR'], ['2.5.4.10', 0x13, 'Canon  Test'], ['2.5.4.3', 0x13, 'Canon CA']]);
+        $ca = self::handBuilt($caSubject, $caSubject, $caKey, $caKey, Der::sequence(
+            Der::sequence(Der::objectIdentifier('2.5.29.19')."\x01\x01\xFF".Der::octetString(Der::sequence("\x01\x01\xFF")))
+            .Der::sequence(Der::objectIdentifier('2.5.29.15')."\x01\x01\xFF".Der::octetString("\x03\x02\x02\x04"))
+        ));
+        $now = new \DateTimeImmutable;
+
+        // Same name as the CA subject once canonicalized: UTF8String instead of PrintableString, other case and spacing.
+        $sameName = self::distinguishedName([['2.5.4.6', 0x0C, 'br'], ['2.5.4.10', 0x0C, " canon\ttest "], ['2.5.4.3', 0x0C, 'CANON   ca']]);
+        $leaf = self::handBuilt($sameName, self::distinguishedName([['2.5.4.3', 0x0C, 'Canon Leaf']]), self::ecKey(), $caKey);
+        self::assertNull((new X509PathValidator)->validate($leaf, [], [$ca], $now));
+
+        $otherName = self::distinguishedName([['2.5.4.6', 0x0C, 'br'], ['2.5.4.10', 0x0C, 'canon test'], ['2.5.4.3', 0x0C, 'canon cb']]);
+        $stranger = self::handBuilt($otherName, self::distinguishedName([['2.5.4.3', 0x0C, 'Canon Stranger']]), self::ecKey(), $caKey);
+        self::assertSame(
+            'unable to get local issuer certificate (depth 0: /CN=Canon Stranger)',
+            (new X509PathValidator)->validate($stranger, [], [$ca], $now),
+        );
+    }
+
+    public function test_stops_after_too_many_signature_checks(): void
+    {
+        // Certificates with the intermediate's subject but other keys: each one costs a failed signature check.
+        $intSubject = self::distinguishedName([['2.5.4.3', 0x0C, 'Path Intermediate']]);
+        $decoys = [];
+        for ($index = 0; $index < X509PathValidator::MAX_SIGNATURE_CHECKS; $index++) {
+            $decoys[] = self::handBuilt(self::distinguishedName([['2.5.4.3', 0x0C, 'Decoy Root']]), $intSubject, self::ecKey(), self::ecKey());
+        }
+        $now = new \DateTimeImmutable;
+        $untrusted = [...$decoys, self::$certs['int']];
+
+        self::assertSame(
+            'unable to get local issuer certificate (too many candidate issuers) (depth 0: /CN=Path Leaf)',
+            (new X509PathValidator)->validate(self::$certs['leaf'], $untrusted, [self::$certs['root']], $now),
+        );
+        // Within the budget, the same candidates still lead to the real intermediate.
+        self::assertNull((new X509PathValidator(maxSignatureChecks: X509PathValidator::MAX_SIGNATURE_CHECKS + 2))
+            ->validate(self::$certs['leaf'], $untrusted, [self::$certs['root']], $now));
+    }
+
     public function test_reports_undecodable_inputs(): void
     {
         $validator = new X509PathValidator;
@@ -226,6 +270,49 @@ final class X509PathValidatorTest extends TestCase
             "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"
             ."-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
         ));
+    }
+
+    private static function ecKey(): \OpenSSLAsymmetricKey
+    {
+        $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+        self::assertNotFalse($key);
+
+        return $key;
+    }
+
+    /**
+     * @param  list<array{0:string,1:int,2:string}>  $attributes  one single-valued RDN per OID, string tag, value
+     */
+    private static function distinguishedName(array $attributes): string
+    {
+        return Der::sequence(implode('', array_map(
+            static fn (array $attribute): string => Der::set(Der::sequence(Der::objectIdentifier($attribute[0]).Der::tlv($attribute[1], $attribute[2]))),
+            $attributes,
+        )));
+    }
+
+    /**
+     * A v3 certificate built field by field and signed with ECDSA-SHA256 by $signer.
+     */
+    private static function handBuilt(string $issuer, string $subject, \OpenSSLAsymmetricKey $subjectKey, \OpenSSLAsymmetricKey $signer, string $extensions = ''): string
+    {
+        $details = openssl_pkey_get_details($subjectKey);
+        self::assertIsArray($details);
+        $spki = (string) base64_decode((string) preg_replace('/-----[^-]+-----|\s+/', '', (string) $details['key']), true);
+        $algorithm = Der::algorithmIdentifier('1.2.840.10045.4.3.2', false);
+        $tbs = Der::sequence(
+            Der::contextSpecific(0, "\x02\x01\x02")
+            .Der::tlv(0x02, "\x01".random_bytes(8))
+            .$algorithm
+            .$issuer
+            .Der::sequence(Der::tlv(0x17, '150101000000Z').Der::tlv(0x17, '450101000000Z'))
+            .$subject
+            .$spki
+            .($extensions !== '' ? Der::contextSpecific(3, $extensions) : '')
+        );
+        self::assertTrue(openssl_sign($tbs, $signature, $signer, OPENSSL_ALGO_SHA256));
+
+        return Der::sequence($tbs.$algorithm.Der::tlv(0x03, "\x00".$signature));
     }
 
     /**

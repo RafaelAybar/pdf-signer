@@ -24,9 +24,18 @@ final readonly class X509PathValidator
 {
     public const MAX_PATH_LENGTH = 10;
 
+    /**
+     * Upper bound on the issuer signatures checked by one validate() call: a bundle of many
+     * certificates sharing a subject name cannot make the depth-first search do unbounded work.
+     */
+    public const MAX_SIGNATURE_CHECKS = 256;
+
     private const NO_ISSUER = 'unable to get local issuer certificate';
 
-    public function __construct(private int $maxPathLength = self::MAX_PATH_LENGTH) {}
+    public function __construct(
+        private int $maxPathLength = self::MAX_PATH_LENGTH,
+        private int $maxSignatureChecks = self::MAX_SIGNATURE_CHECKS,
+    ) {}
 
     /**
      * @param  array<array-key, string>  $untrustedDer  intermediates offered by the signature
@@ -60,8 +69,12 @@ final readonly class X509PathValidator
 
         /** @var list<array{0:string,1:int,2:X509PathCertificate}> $errors */
         $errors = [];
-        if ($this->extend([$leaf], $trusted, $untrusted, $time, $errors)) {
+        $signatureChecks = 0;
+        if ($this->extend([$leaf], $trusted, $untrusted, $time, $errors, $signatureChecks)) {
             return null;
+        }
+        if ($signatureChecks > $this->maxSignatureChecks) {
+            return self::describe(self::NO_ISSUER.' (too many candidate issuers)', 0, $leaf);
         }
 
         [$message, $depth, $certificate] = $errors[0] ?? [self::NO_ISSUER, 0, $leaf];
@@ -97,13 +110,14 @@ final readonly class X509PathValidator
     /**
      * Depth-first search for an issuer chain from the last certificate of $path to a trust anchor,
      * trying trust-store issuers first. Rejected candidates are recorded in $errors (first one wins).
+     * The search stops once more than maxSignatureChecks signatures have been checked.
      *
      * @param  non-empty-list<X509PathCertificate>  $path
      * @param  list<X509PathCertificate>  $trusted
      * @param  list<X509PathCertificate>  $untrusted
      * @param  list<array{0:string,1:int,2:X509PathCertificate}>  $errors
      */
-    private function extend(array $path, array $trusted, array $untrusted, int $time, array &$errors): bool
+    private function extend(array $path, array $trusted, array $untrusted, int $time, array &$errors, int &$signatureChecks): bool
     {
         $depth = count($path) - 1;
         $current = $path[$depth];
@@ -118,6 +132,9 @@ final readonly class X509PathValidator
         }
 
         foreach ($candidates as [$issuer, $isAnchor]) {
+            if (++$signatureChecks > $this->maxSignatureChecks) {
+                return false;
+            }
             if (openssl_x509_verify($current->pem, $issuer->pem) !== 1) {
                 $errors[] = ['certificate signature failure', $depth, $current];
 
@@ -146,7 +163,7 @@ final readonly class X509PathValidator
                 continue;
             }
 
-            if ($this->extend([...$path, $issuer], $trusted, $untrusted, $time, $errors)) {
+            if ($this->extend([...$path, $issuer], $trusted, $untrusted, $time, $errors, $signatureChecks)) {
                 return true;
             }
         }
@@ -155,7 +172,8 @@ final readonly class X509PathValidator
     }
 
     /**
-     * Possible issuers of $certificate: subject equals its issuer name and, when both sides carry
+     * Possible issuers of $certificate: subject matches its issuer name (byte-equal or after
+     * canonicalization, as OpenSSL compares names) and, when both sides carry
      * key identifiers, SKI equals its AKI. Certificates already on the path are skipped (no loops),
      * and an intermediate that is also a trust anchor is taken from the trust store.
      *
@@ -169,7 +187,7 @@ final readonly class X509PathValidator
         $candidates = [];
         foreach ([[$trusted, true], [$untrusted, false]] as [$pool, $isAnchor]) {
             foreach ($pool as $issuer) {
-                if ($issuer->subjectDer !== $certificate->issuerDer
+                if (! $certificate->hasIssuerName($issuer)
                     || ($certificate->authorityKeyIdentifier !== null && $issuer->subjectKeyIdentifier !== null
                         && $certificate->authorityKeyIdentifier !== $issuer->subjectKeyIdentifier)) {
                     continue;

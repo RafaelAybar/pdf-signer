@@ -65,6 +65,18 @@ final readonly class X509PathCertificate
     ];
 
     /**
+     * Directory string types whose values are compared after canonicalization, as OpenSSL does:
+     * UTF8String, PrintableString, TeletexString, IA5String, VisibleString, UniversalString, BMPString.
+     */
+    private const CANONICAL_STRING_TYPES = [0x0C, 0x13, 0x14, 0x16, 0x1A, 0x1C, 0x1E];
+
+    /** Issuer name in the canonical form of canonicalName(). */
+    public string $issuerCanonical;
+
+    /** Subject name in the canonical form of canonicalName(). */
+    public string $subjectCanonical;
+
+    /**
      * @param  list<string>  $unrecognizedCriticalExtensions  dotted OIDs
      * @param  list<string>  $unsupportedConstraints  names of constraint extensions that are not enforced
      */
@@ -85,7 +97,62 @@ final readonly class X509PathCertificate
         public array $unrecognizedCriticalExtensions,
         public array $unsupportedConstraints = [],
         public string $signatureAlgorithmOid = '',
-    ) {}
+    ) {
+        $this->issuerCanonical = self::canonicalName($issuerDer);
+        $this->subjectCanonical = self::canonicalName($subjectDer);
+    }
+
+    /**
+     * A comparable form of a DER Name, following OpenSSL's x509_name_canon(): each attribute value
+     * of a directory string type is converted to UTF-8, trimmed, has internal whitespace runs
+     * collapsed to one space and is ASCII-lowercased, then re-encoded as a UTF8String; values of
+     * other types are kept byte for byte. Each RDN is re-encoded as a DER SET OF (sorted), and the
+     * RDNs are concatenated without the outer SEQUENCE. A Name that cannot be read maps to a form
+     * that only matches the same bytes.
+     */
+    public static function canonicalName(string $nameDer): string
+    {
+        try {
+            [$tag, $rdns, $end] = Der::readTlvStrict($nameDer);
+            if ($tag !== 0x30 || $end !== strlen($nameDer)) {
+                throw new \UnexpectedValueException('Name is not a SEQUENCE.');
+            }
+
+            $canonical = '';
+            $offset = 0;
+            while ($offset < strlen($rdns)) {
+                [$setTag, $set, $offset] = Der::readTlvStrict($rdns, $offset);
+                if ($setTag !== 0x31) {
+                    throw new \UnexpectedValueException('RDN is not a SET.');
+                }
+
+                $attributes = [];
+                $setOffset = 0;
+                while ($setOffset < strlen($set)) {
+                    [$attributeTag, $attribute, $setOffset] = Der::readTlvStrict($set, $setOffset);
+                    [$oidTag, , $valueOffset] = Der::readTlvStrict($attribute);
+                    [$valueTag, $value, $valueEnd] = Der::readTlvStrict($attribute, $valueOffset);
+                    if ($attributeTag !== 0x30 || $oidTag !== 0x06 || $valueEnd !== strlen($attribute)) {
+                        throw new \UnexpectedValueException('Malformed AttributeTypeAndValue.');
+                    }
+
+                    $attributes[] = Der::sequence(
+                        substr($attribute, 0, $valueOffset)
+                        .(in_array($valueTag, self::CANONICAL_STRING_TYPES, true)
+                            ? Der::tlv(0x0C, self::canonicalString($valueTag, $value))
+                            : substr($attribute, $valueOffset))
+                    );
+                }
+                sort($attributes, SORT_STRING);
+                $canonical .= Der::set(implode('', $attributes));
+            }
+
+            return $canonical;
+        } catch (\UnexpectedValueException) {
+            // Canonical forms start with a SET tag (0x31) or are empty, so this never collides with one.
+            return "\xFF".$nameDer;
+        }
+    }
 
     /**
      * Decodes a DER certificate, or returns null when it is not a well-formed X.509 certificate.
@@ -192,7 +259,16 @@ final readonly class X509PathCertificate
 
     public function isSelfIssued(): bool
     {
-        return $this->issuerDer === $this->subjectDer;
+        return $this->issuerDer === $this->subjectDer || $this->issuerCanonical === $this->subjectCanonical;
+    }
+
+    /**
+     * Whether this certificate's issuer name matches the subject name of $issuer (byte-equal DER
+     * or equal canonical forms).
+     */
+    public function hasIssuerName(self $issuer): bool
+    {
+        return $this->issuerDer === $issuer->subjectDer || $this->issuerCanonical === $issuer->subjectCanonical;
     }
 
     /**
@@ -200,8 +276,8 @@ final readonly class X509PathCertificate
      */
     public function hasSameIdentityAs(self $other): bool
     {
-        return $this->subjectDer === $other->subjectDer
-            && $this->subjectPublicKeyInfoDer === $other->subjectPublicKeyInfoDer;
+        return $this->subjectPublicKeyInfoDer === $other->subjectPublicKeyInfoDer
+            && ($this->subjectDer === $other->subjectDer || $this->subjectCanonical === $other->subjectCanonical);
     }
 
     public function hasWeakSignatureAlgorithm(): bool
@@ -236,6 +312,88 @@ final readonly class X509PathCertificate
         $name = is_array($parsed) ? ($parsed['name'] ?? null) : null;
 
         return is_string($name) && $name !== '' ? $name : '(unnamed certificate)';
+    }
+
+    /**
+     * The value of a directory string as UTF-8, trimmed, with whitespace runs collapsed to one
+     * space and ASCII letters lowercased (OpenSSL's asn1_string_canon()).
+     */
+    private static function canonicalString(int $tag, string $value): string
+    {
+        $utf8 = match ($tag) {
+            0x14 => self::codePointsToUtf8(array_map('ord', str_split($value))),
+            0x1C => self::codePointsToUtf8(self::unpackUnits($value, 4)),
+            0x1E => self::codePointsToUtf8(self::utf16Units(self::unpackUnits($value, 2))),
+            default => $value,
+        };
+        if (preg_match('//u', $utf8) !== 1) {
+            throw new \UnexpectedValueException('Directory string is not valid text.');
+        }
+
+        $whitespace = " \t\n\x0B\f\r";
+
+        return strtolower((string) preg_replace('/[\x09-\x0D ]+/', ' ', trim($utf8, $whitespace)));
+    }
+
+    /**
+     * Big-endian code units of $size bytes.
+     *
+     * @return list<int>
+     */
+    private static function unpackUnits(string $value, int $size): array
+    {
+        if (strlen($value) % $size !== 0) {
+            throw new \UnexpectedValueException('Truncated multi-byte string.');
+        }
+
+        $units = [];
+        foreach (str_split($value, $size) as $unit) {
+            $units[] = (int) hexdec(bin2hex($unit));
+        }
+
+        return $units;
+    }
+
+    /**
+     * Code points of UTF-16 code units, combining surrogate pairs.
+     *
+     * @param  list<int>  $units
+     * @return list<int>
+     */
+    private static function utf16Units(array $units): array
+    {
+        $codePoints = [];
+        $count = count($units);
+        for ($index = 0; $index < $count; $index++) {
+            $unit = $units[$index];
+            if ($unit >= 0xD800 && $unit <= 0xDBFF && $index + 1 < $count && $units[$index + 1] >= 0xDC00 && $units[$index + 1] <= 0xDFFF) {
+                $unit = 0x10000 + (($unit - 0xD800) << 10) + ($units[++$index] - 0xDC00);
+            }
+            $codePoints[] = $unit;
+        }
+
+        return $codePoints;
+    }
+
+    /**
+     * @param  list<int>  $codePoints
+     */
+    private static function codePointsToUtf8(array $codePoints): string
+    {
+        $utf8 = '';
+        foreach ($codePoints as $codePoint) {
+            if ($codePoint > 0x10FFFF || ($codePoint >= 0xD800 && $codePoint <= 0xDFFF)) {
+                throw new \UnexpectedValueException('Invalid code point.');
+            }
+            $utf8 .= match (true) {
+                $codePoint < 0x80 => chr($codePoint),
+                $codePoint < 0x800 => chr(0xC0 | ($codePoint >> 6)).chr(0x80 | ($codePoint & 0x3F)),
+                $codePoint < 0x10000 => chr(0xE0 | ($codePoint >> 12)).chr(0x80 | (($codePoint >> 6) & 0x3F)).chr(0x80 | ($codePoint & 0x3F)),
+                default => chr(0xF0 | ($codePoint >> 18)).chr(0x80 | (($codePoint >> 12) & 0x3F)).chr(0x80 | (($codePoint >> 6) & 0x3F)).chr(0x80 | ($codePoint & 0x3F)),
+            };
+        }
+
+        return $utf8;
     }
 
     private static function parseTime(int $tag, string $value): ?int
