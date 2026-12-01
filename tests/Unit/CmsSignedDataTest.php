@@ -51,6 +51,31 @@ final class CmsSignedDataTest extends TestCase
         self::assertArrayHasKey('1.2.840.113549.1.9.16.2.14', $signedData->signerInfos[0]->unsignedAttributes);
     }
 
+    public function test_reads_empty_and_constructed_econtent(): void
+    {
+        $withEContent = static fn (string $eContent): string => CmsTestFactory::mapSignedDataFields(CmsTestFactory::sign('content'), static function (array $fields) use ($eContent): array {
+            $fields[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.1').Der::contextSpecific(0, $eContent));
+
+            return $fields;
+        });
+
+        self::assertSame('', CmsSignedData::fromDer($withEContent("\x04\x00"))->encapsulatedContent);
+        self::assertSame('AB', CmsSignedData::fromDer($withEContent("\x24\x80\x04\x01A\x04\x01B\x00\x00"))->encapsulatedContent);
+    }
+
+    public function test_repeated_unsigned_attributes_are_merged(): void
+    {
+        $oid = '1.2.840.113549.1.9.16.2.14';
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign('content'), static function (array $fields) use ($oid): array {
+            $attribute = Der::sequence(Der::objectIdentifier($oid).Der::set(Der::null()));
+            $fields[] = Der::contextSpecific(1, $attribute.$attribute);
+
+            return $fields;
+        });
+
+        self::assertCount(2, CmsSignedData::fromDer($cms)->signerInfos[0]->unsignedAttributes[$oid]);
+    }
+
     public function test_skips_certificate_choices_that_are_not_x509_and_reencodes_ber_certificates(): void
     {
         $cms = CmsTestFactory::mapSignedDataFields(CmsTestFactory::sign('content'), static function (array $fields): array {
@@ -88,7 +113,52 @@ final class CmsSignedDataTest extends TestCase
             'no digestAlgorithm' => [self::signerInfo(static fn (array $f): array => [$f[0], $f[1]]), 'SignerInfo has no digestAlgorithm.'],
             'no signatureAlgorithm' => [self::signerInfo(static fn (array $f): array => [$f[0], $f[1], $f[2], $f[3]]), 'SignerInfo has no signatureAlgorithm.'],
             'no signature' => [self::signerInfo(static fn (array $f): array => [$f[0], $f[1], $f[2], $f[3], $f[4]]), 'SignerInfo has no signature.'],
+            'signature that is not an OCTET STRING' => [self::signerInfo(static function (array $f): array {
+                $f[5] = Der::tlv(0x03, "\x00\x01");
+
+                return $f;
+            }), 'Unexpected ASN.1 tag 0x03, expected 0x04.'],
             'trailing SignerInfo field' => [self::signerInfo(static fn (array $f): array => [...$f, Der::null()]), 'Unexpected trailing fields in SignerInfo.'],
+            'second element in the outer [0]' => [
+                static function (string $cms): string {
+                    $contentInfo = Asn1Node::read($cms);
+
+                    return Der::sequence($contentInfo->child(0)->encoded.Der::contextSpecific(0, $contentInfo->child(1)->content.Der::null()));
+                },
+                'EXPLICIT [0] wrapper must hold exactly one element.',
+            ],
+            'trailing encapContentInfo field' => [
+                self::fields(static function (array $f): array {
+                    $f[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.1').Der::contextSpecific(0, Der::octetString('')).Der::null());
+
+                    return $f;
+                }),
+                'Unexpected trailing fields in encapContentInfo.',
+            ],
+            'empty eContent wrapper' => [
+                self::fields(static function (array $f): array {
+                    $f[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.1').Der::contextSpecific(0, ''));
+
+                    return $f;
+                }),
+                'EXPLICIT [0] wrapper must hold exactly one element.',
+            ],
+            'two eContent elements' => [
+                self::fields(static function (array $f): array {
+                    $f[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.1').Der::contextSpecific(0, Der::octetString('a').Der::octetString('b')));
+
+                    return $f;
+                }),
+                'EXPLICIT [0] wrapper must hold exactly one element.',
+            ],
+            'eContent that is not an OCTET STRING' => [
+                self::fields(static function (array $f): array {
+                    $f[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.1').Der::contextSpecific(0, Der::tlv(0x02, 'ABC')));
+
+                    return $f;
+                }),
+                'CMS eContent is not an OCTET STRING.',
+            ],
             'duplicate attribute' => [
                 self::signerInfo(static function (array $f): array {
                     $attributes = Asn1Node::read($f[3])->content;

@@ -112,6 +112,10 @@ final readonly class Asn1Node
 
         $value = '';
         foreach ($this->children() as $segment) {
+            // X.690 8.7.3.2: each segment of a constructed OCTET STRING is itself an OCTET STRING.
+            if (($segment->tag & ~0x20) !== self::TAG_OCTET_STRING) {
+                throw new \UnexpectedValueException(sprintf('Constructed OCTET STRING segment has tag 0x%02X.', $segment->tag));
+            }
             $value .= $segment->octets();
         }
 

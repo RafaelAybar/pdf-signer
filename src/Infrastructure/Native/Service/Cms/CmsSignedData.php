@@ -34,18 +34,25 @@ final readonly class CmsSignedData
             throw new \UnexpectedValueException('CMS ContentInfo is not a SignedData.');
         }
 
-        $explicit = $contentInfo->child(1, 0xA0);
-        $signedData = $explicit->child(0, Asn1Node::TAG_SEQUENCE);
+        $signedData = self::explicitContent($contentInfo->child(1, 0xA0))->expectTag(Asn1Node::TAG_SEQUENCE);
         $fields = $signedData->children();
 
         ($fields[0] ?? throw new \UnexpectedValueException('SignedData has no version.'))->expectTag(Asn1Node::TAG_INTEGER);
         ($fields[1] ?? throw new \UnexpectedValueException('SignedData has no digestAlgorithms.'))->expectTag(Asn1Node::TAG_SET);
 
         $encapsulated = ($fields[2] ?? throw new \UnexpectedValueException('SignedData has no encapContentInfo.'))->expectTag(Asn1Node::TAG_SEQUENCE);
+        $encapsulatedFields = $encapsulated->children();
+        if (count($encapsulatedFields) > 2) {
+            throw new \UnexpectedValueException('Unexpected trailing fields in encapContentInfo.');
+        }
         $encapsulatedContentType = $encapsulated->child(0)->oid();
         $encapsulatedContent = null;
-        if (isset($encapsulated->children()[1])) {
-            $encapsulatedContent = $encapsulated->child(1, 0xA0)->child(0)->octets();
+        if (isset($encapsulatedFields[1])) {
+            $eContent = self::explicitContent($encapsulatedFields[1]->expectTag(0xA0));
+            if ($eContent->tag !== Asn1Node::TAG_OCTET_STRING && $eContent->tag !== (Asn1Node::TAG_OCTET_STRING | 0x20)) {
+                throw new \UnexpectedValueException('CMS eContent is not an OCTET STRING.');
+            }
+            $encapsulatedContent = $eContent->octets();
         }
 
         $index = 3;
@@ -73,6 +80,19 @@ final readonly class CmsSignedData
         }
 
         return new self($encapsulatedContentType, $encapsulatedContent, $certificates, $signerInfos);
+    }
+
+    /**
+     * The single element inside an EXPLICIT [0] wrapper.
+     */
+    private static function explicitContent(Asn1Node $explicit): Asn1Node
+    {
+        $children = $explicit->children();
+        if (count($children) !== 1) {
+            throw new \UnexpectedValueException('EXPLICIT [0] wrapper must hold exactly one element.');
+        }
+
+        return $children[0];
     }
 
     /**

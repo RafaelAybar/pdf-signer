@@ -58,18 +58,23 @@ final readonly class CmsSignerInfo
         $signedAttributes = [];
         if (($fields[$index] ?? null)?->tag === 0xA0) {
             $signedAttributesNode = $fields[$index++];
-            $signedAttributes = self::attributes($signedAttributesNode);
+            $signedAttributes = self::attributes($signedAttributesNode, false);
         }
 
         $signatureAlgorithmNode = ($fields[$index++] ?? throw new \UnexpectedValueException('SignerInfo has no signatureAlgorithm.'))->expectTag(Asn1Node::TAG_SEQUENCE);
         $signatureAlgorithm = self::algorithmOid($signatureAlgorithmNode);
         $signatureAlgorithmParameters = $signatureAlgorithmNode->children()[1] ?? null;
 
-        $signature = ($fields[$index++] ?? throw new \UnexpectedValueException('SignerInfo has no signature.'))->expectTag(Asn1Node::TAG_OCTET_STRING)->octets();
+        $signatureNode = $fields[$index++] ?? throw new \UnexpectedValueException('SignerInfo has no signature.');
+        // BER producers may send the signature value as a constructed OCTET STRING.
+        if ($signatureNode->tag !== Asn1Node::TAG_OCTET_STRING && $signatureNode->tag !== (Asn1Node::TAG_OCTET_STRING | 0x20)) {
+            $signatureNode->expectTag(Asn1Node::TAG_OCTET_STRING);
+        }
+        $signature = $signatureNode->octets();
 
         $unsignedAttributes = [];
         if (($fields[$index] ?? null)?->tag === 0xA1) {
-            $unsignedAttributes = self::attributes($fields[$index++]);
+            $unsignedAttributes = self::attributes($fields[$index++], true);
         }
 
         if (isset($fields[$index])) {
@@ -120,18 +125,21 @@ final readonly class CmsSignerInfo
     }
 
     /**
+     * Signed attributes must not repeat a type (RFC 5652, 5.3); unsigned ones may, e.g. several
+     * signature timestamps, so their values are merged.
+     *
      * @return array<string, list<Asn1Node>>
      */
-    private static function attributes(Asn1Node $set): array
+    private static function attributes(Asn1Node $set, bool $mergeRepeated): array
     {
         $attributes = [];
         foreach ($set->children() as $attribute) {
             $attribute->expectTag(Asn1Node::TAG_SEQUENCE);
             $oid = $attribute->child(0)->oid();
-            if (isset($attributes[$oid])) {
+            if (isset($attributes[$oid]) && ! $mergeRepeated) {
                 throw new \UnexpectedValueException(sprintf('Duplicate CMS attribute %s.', $oid));
             }
-            $attributes[$oid] = $attribute->child(1, Asn1Node::TAG_SET)->children();
+            $attributes[$oid] = [...($attributes[$oid] ?? []), ...$attribute->child(1, Asn1Node::TAG_SET)->children()];
         }
 
         return $attributes;
