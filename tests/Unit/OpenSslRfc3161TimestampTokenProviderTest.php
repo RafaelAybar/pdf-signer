@@ -377,13 +377,14 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
         $provider = new OpenSslRfc3161TimestampTokenProvider($client);
         $options = $this->oauthOptions();
 
+        $start = time();
         $provider->requestTokenHex('abcdefgh', [0, 4, 4, 4], $options);
         $cache = new \ReflectionProperty(OpenSslRfc3161TimestampTokenProvider::class, 'oauthTokenCache');
         /** @var array<string, array{token:string,expiresAt:int}> $entries */
         $entries = $cache->getValue();
         $key = array_key_first($entries);
         self::assertNotNull($key);
-        self::assertGreaterThanOrEqual(time() + 59, $entries[$key]['expiresAt']);
+        self::assertGreaterThanOrEqual($start + 60, $entries[$key]['expiresAt']);
         $entries[$key]['expiresAt'] = time() + 10;
         $cache->setValue(null, $entries);
 
