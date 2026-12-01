@@ -910,6 +910,9 @@ php bin/signer-sign --help
 
 - A digital signature covers specific PDF bytes (`ByteRange`). Because of that, operations that rewrite file bytes should run before signing.
 - Validation checks `ByteRange` integrity and CMS/PKCS#7 cryptographic validity with OpenSSL. Optionally, it can validate trust chain (`enableTrustChainValidation(...)`) and Brazil policy (`withBrazilPolicy(...)`).
+- CMS signature values are verified with PHP's OpenSSL extension: RSA PKCS#1 v1.5, RSASSA-PSS and ECDSA with SHA-1, SHA-2 or SHA-3. Two key types are not supported:
+  - Ed25519/EdDSA, reported as an unsupported signature algorithm, because PHP's `openssl_verify()` cannot verify EdDSA;
+  - RSASSA-PSS-only certificate keys (SubjectPublicKeyInfo `id-RSASSA-PSS`, 1.2.840.113549.1.1.10), whose signatures do not verify because PHP does not expose them as RSA keys. RSASSA-PSS signatures made with an ordinary `rsaEncryption` key are supported.
 - PAdES profiles:
   - Baseline-B: `SubFilter /ETSI.CAdES.detached`
   - Baseline-T: Baseline-B + RFC3161

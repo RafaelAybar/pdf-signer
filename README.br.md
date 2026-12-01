@@ -744,6 +744,9 @@ php bin/signer-sign --help
 
 - A assinatura digital cobre bytes específicos do PDF (`ByteRange`). Por isso, operações que regravem o arquivo devem ocorrer antes da assinatura.
 - A validação verifica integridade (`ByteRange`) e validade criptográfica CMS/PKCS#7 com OpenSSL. Opcionalmente, pode validar cadeia de confiança via trust store (`enableTrustChainValidation(...)`) e política Brasil (`withBrazilPolicy(...)`).
+- O valor das assinaturas CMS é verificado com a extensão OpenSSL do PHP: RSA PKCS#1 v1.5, RSASSA-PSS e ECDSA com SHA-1, SHA-2 ou SHA-3. Dois tipos de chave não são suportados:
+  - Ed25519/EdDSA, informado como algoritmo de assinatura não suportado, porque o `openssl_verify()` do PHP não verifica EdDSA;
+  - chaves de certificado exclusivas de RSASSA-PSS (SubjectPublicKeyInfo `id-RSASSA-PSS`, 1.2.840.113549.1.1.10), cujas assinaturas não verificam porque o PHP não as expõe como chaves RSA. Assinaturas RSASSA-PSS feitas com uma chave `rsaEncryption` comum são suportadas.
 - Perfis PAdES:
   - Baseline-B: `SubFilter /ETSI.CAdES.detached`
   - Baseline-T: Baseline-B + RFC3161
