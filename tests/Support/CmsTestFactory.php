@@ -10,7 +10,7 @@ use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
 /**
  * Builds keys, self-signed certificates and CMS signatures with PHP's OpenSSL extension only,
  * so CMS tests run without the `openssl` binary. Static fixtures for variants the extension
- * cannot produce (RSA-PSS, SKI sid, BER streaming, Ed25519, two signers) live in tests/Fixtures/cms.
+ * cannot produce (RSA-PSS, SKI sid, BER streaming, Ed25519, two signers, SHA-3) live in tests/Fixtures/cms.
  */
 final class CmsTestFactory
 {

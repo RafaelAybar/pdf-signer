@@ -52,6 +52,8 @@ final class CmsSignatureVerifierTest extends TestCase
             'sid as subjectKeyIdentifier' => ['rsa-keyid.der'],
             'BER with indefinite lengths' => ['rsa-ber-stream.der'],
             'two signers' => ['two-signers.der'],
+            'SHA3-256 digest with RSA' => ['sha3-256.der'],
+            'ECDSA with SHA3-256' => ['ecdsa-sha3-256.der'],
         ];
     }
 

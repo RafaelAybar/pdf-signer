@@ -17,6 +17,10 @@ final class CmsSignatureVerifier
         '2.16.840.1.101.3.4.2.1' => 'sha256',
         '2.16.840.1.101.3.4.2.2' => 'sha384',
         '2.16.840.1.101.3.4.2.3' => 'sha512',
+        '2.16.840.1.101.3.4.2.7' => 'sha3-224',
+        '2.16.840.1.101.3.4.2.8' => 'sha3-256',
+        '2.16.840.1.101.3.4.2.9' => 'sha3-384',
+        '2.16.840.1.101.3.4.2.10' => 'sha3-512',
     ];
 
     /** Signature algorithms that carry their own hash. */
@@ -31,6 +35,26 @@ final class CmsSignatureVerifier
         '1.2.840.10045.4.3.2' => 'sha256',
         '1.2.840.10045.4.3.3' => 'sha384',
         '1.2.840.10045.4.3.4' => 'sha512',
+        '2.16.840.1.101.3.4.3.9' => 'sha3-224', // id-ecdsa-with-sha3-224
+        '2.16.840.1.101.3.4.3.10' => 'sha3-256',
+        '2.16.840.1.101.3.4.3.11' => 'sha3-384',
+        '2.16.840.1.101.3.4.3.12' => 'sha3-512',
+        '2.16.840.1.101.3.4.3.13' => 'sha3-224', // id-rsassa-pkcs1-v1_5-with-sha3-224
+        '2.16.840.1.101.3.4.3.14' => 'sha3-256',
+        '2.16.840.1.101.3.4.3.15' => 'sha3-384',
+        '2.16.840.1.101.3.4.3.16' => 'sha3-512',
+    ];
+
+    /** NIST sigAlgs (2.16.840.1.101.3.4.3) by key family; PKCS#1 and ANSI X9.62 OIDs are matched by prefix. */
+    private const NIST_SIGNATURE_KEY_TYPES = [
+        '2.16.840.1.101.3.4.3.9' => OPENSSL_KEYTYPE_EC,
+        '2.16.840.1.101.3.4.3.10' => OPENSSL_KEYTYPE_EC,
+        '2.16.840.1.101.3.4.3.11' => OPENSSL_KEYTYPE_EC,
+        '2.16.840.1.101.3.4.3.12' => OPENSSL_KEYTYPE_EC,
+        '2.16.840.1.101.3.4.3.13' => OPENSSL_KEYTYPE_RSA,
+        '2.16.840.1.101.3.4.3.14' => OPENSSL_KEYTYPE_RSA,
+        '2.16.840.1.101.3.4.3.15' => OPENSSL_KEYTYPE_RSA,
+        '2.16.840.1.101.3.4.3.16' => OPENSSL_KEYTYPE_RSA,
     ];
 
     private const OID_DATA = '1.2.840.113549.1.7.1';
@@ -164,7 +188,7 @@ final class CmsSignatureVerifier
      */
     private function keyMatchesAlgorithm(string $algorithm, \OpenSSLAsymmetricKey $publicKey): bool
     {
-        $expected = match (true) {
+        $expected = self::NIST_SIGNATURE_KEY_TYPES[$algorithm] ?? match (true) {
             str_starts_with($algorithm, '1.2.840.113549.1.1.') => OPENSSL_KEYTYPE_RSA,
             str_starts_with($algorithm, '1.2.840.10045.') => OPENSSL_KEYTYPE_EC,
             default => null,

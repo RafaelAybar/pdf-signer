@@ -60,6 +60,8 @@ final class OpenSslCmsSignerInfoInspectorTest extends TestCase
         return [
             'RSA-PSS' => ['rsa-pss.der', 'sha256', 'rsassaPss'],
             'Ed25519 (unnamed)' => ['ed25519.der', 'sha512', '1.3.101.112'],
+            'SHA3-256 with RSA' => ['sha3-256.der', 'sha3-256', 'rsaEncryption'],
+            'ECDSA with SHA3-256' => ['ecdsa-sha3-256.der', 'sha3-256', 'ecdsa_with_SHA3-256'],
         ];
     }
 

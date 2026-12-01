@@ -11,5 +11,7 @@ Generated once with OpenSSL 3 (`openssl cms -sign -binary -outform DER -in conte
 | `rsa-ber-stream.der` | `-stream` (BER, indefinite lengths) |
 | `ed25519.der` | Ed25519 key, `-md sha512` |
 | `two-signers.der` | two `-signer`/`-inkey` pairs |
+| `sha3-256.der` | RSA key, `-md sha3-256` (digest 2.16.840.1.101.3.4.2.8, signatureAlgorithm rsaEncryption) |
+| `ecdsa-sha3-256.der` | P-256 key, `-md sha3-256` (signatureAlgorithm ecdsa-with-SHA3-256, 2.16.840.1.101.3.4.3.10) |
 
 Signers are throwaway self-signed certificates; only signature verification is tested with them.
