@@ -131,7 +131,10 @@ final class PdfObjectGraphReader
         return $document;
     }
 
-    private function readDirectObject(string $pdfContent, int $objectNumber, int $offset): PdfIndirectObject
+    /**
+     * @param  list<int>  $resolving  objects whose indirect /Length is being resolved, outermost first
+     */
+    private function readDirectObject(string $pdfContent, int $objectNumber, int $offset, array $resolving = []): PdfIndirectObject
     {
         $parser = new PdfSyntaxParser($pdfContent, $offset);
         $header = $parser->readObjectHeader();
@@ -152,7 +155,7 @@ final class PdfObjectGraphReader
             throw new ProtectionProcessException(sprintf('Stream object %d has no dictionary.', $objectNumber));
         }
 
-        $stream = $this->readStreamData($pdfContent, $parser->position(), $this->resolveStreamLength($pdfContent, $value));
+        $stream = $this->readStreamData($pdfContent, $parser->position(), $this->resolveStreamLength($pdfContent, $value, [...$resolving, $objectNumber]));
 
         return new PdfIndirectObject($objectNumber, $generation, $value, $stream);
     }
@@ -169,7 +172,10 @@ final class PdfObjectGraphReader
         return $last === null ? 0 : $last[1];
     }
 
-    private function resolveStreamLength(string $pdfContent, PdfDictionaryNode $dictionary): ?int
+    /**
+     * @param  list<int>  $resolving  the stream being read and the objects it was reached from
+     */
+    private function resolveStreamLength(string $pdfContent, PdfDictionaryNode $dictionary, array $resolving): ?int
     {
         $length = $dictionary->rawToken('Length');
         if ($length === null) {
@@ -180,12 +186,13 @@ final class PdfObjectGraphReader
             return (int) $length;
         }
 
-        if (preg_match('/^(\d+) \d+ R$/', $length, $matches) !== 1) {
+        // A /Length that refers back to an object in the chain is cyclic: §7.3.8.1 fallback to "endstream".
+        if (preg_match('/^(\d+) \d+ R$/', $length, $matches) !== 1 || in_array((int) $matches[1], $resolving, true)) {
             return null;
         }
 
         try {
-            $lengthObject = $this->readDirectObject($pdfContent, (int) $matches[1], $this->locateObjectHeader($pdfContent, (int) $matches[1]));
+            $lengthObject = $this->readDirectObject($pdfContent, (int) $matches[1], $this->locateObjectHeader($pdfContent, (int) $matches[1]), $resolving);
         } catch (ProtectionProcessException) {
             return null;
         }

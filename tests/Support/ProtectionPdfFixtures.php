@@ -11,6 +11,7 @@ use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraph;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectSerializer;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfRawNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfStringNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\StandardSecurityHandlerInterface;
 
 /**
  * Hand-built PDFs exercising the syntax the native encryption has to preserve.
@@ -44,6 +45,35 @@ final class ProtectionPdfFixtures
         }
 
         return $pdf."trailer\n<< /Size {$size} {$trailer} >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+    }
+
+    public const DOCUMENT_ID = "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF";
+
+    /**
+     * An encrypted document with a classic cross-reference table: the encryption dictionary is added as the
+     * object after the last one and /ID is {@see DOCUMENT_ID}. Object bodies must not contain strings.
+     *
+     * @param  array<int, string|array{0: string, 1: string, 2?: bool}>  $objects  object number => body, or
+     *                                                                             [dictionary, clear stream data, encrypt the data (default true)],
+     *                                                                             "%LENGTH%" in the dictionary being replaced by the data length
+     */
+    public static function encrypted(StandardSecurityHandlerInterface $handler, array $objects, string $version = '1.7'): string
+    {
+        $bodies = [];
+        foreach ($objects as $number => $object) {
+            if (is_string($object)) {
+                $bodies[$number] = $object;
+
+                continue;
+            }
+            $data = ($object[2] ?? true) ? $handler->encrypt($object[1], $number, 0) : $object[1];
+            $bodies[$number] = str_replace('%LENGTH%', (string) strlen($data), $object[0])."\nstream\n".$data."\nendstream";
+        }
+        $encryptNumber = max(array_keys($bodies)) + 1;
+        $bodies[$encryptNumber] = PdfObjectSerializer::serialize($handler->encryptionDictionary(), null);
+        $id = bin2hex(self::DOCUMENT_ID);
+
+        return self::build($bodies, "/Root 1 0 R /Encrypt {$encryptNumber} 0 R /ID [<{$id}> <{$id}>]", $version);
     }
 
     /**
@@ -135,6 +165,7 @@ final class ProtectionPdfFixtures
                 ['Note', new PdfStringNode('far away')],
             ])),
         ];
+
         return new PdfObjectGraph('1.7', new PdfDictionaryNode([['Root', new PdfRawNode('1 0 R')]]), $objects);
     }
 }
