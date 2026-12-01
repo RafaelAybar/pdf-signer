@@ -910,7 +910,8 @@ php bin/signer-sign --help
 
 - A digital signature covers specific PDF bytes (`ByteRange`). Because of that, operations that rewrite file bytes should run before signing.
 - Validation checks `ByteRange` integrity and CMS/PKCS#7 cryptographic validity with OpenSSL. Optionally, it can validate trust chain (`enableTrustChainValidation(...)`) and Brazil policy (`withBrazilPolicy(...)`).
-- Trust chain validation is native PHP (no `openssl` CLI) and covers a subset of RFC 5280: issuer chaining, signatures, validity at the reference time, CA basicConstraints/pathLen, keyCertSign and weak algorithms/keys. It fails closed on what it does not enforce (unknown critical extensions, name/policy constraints) and does not check revocation; OpenSSL `TRUSTED CERTIFICATE` entries in the trust store are ignored.
+- Trust chain validation is native PHP (no `openssl` CLI) and covers a subset of RFC 5280: issuer chaining, signatures, validity at the reference time, CA basicConstraints/pathLen, keyCertSign and weak algorithms/keys. It fails closed on what it does not enforce (unknown critical extensions, name/policy constraints) and does not check revocation. Issuer and subject names are compared as OpenSSL does (string types converted to UTF-8, whitespace collapsed, ASCII case ignored).
+- Every certificate in a custom trust bundle is treated as a trust anchor, including intermediates that are not self-signed roots (partial-chain behaviour, like OpenSSL's `-partial_chain`): a chain is accepted as soon as it reaches any certificate of the bundle, so put only the certificates you actually trust in it. OpenSSL `TRUSTED CERTIFICATE` PEM entries (with auxiliary trust settings) are ignored, not used as anchors; export them as plain `CERTIFICATE` entries if they should be trusted.
 - PAdES profiles:
   - Baseline-B: `SubFilter /ETSI.CAdES.detached`
   - Baseline-T: Baseline-B + RFC3161
