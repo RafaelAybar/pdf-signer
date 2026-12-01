@@ -63,7 +63,12 @@ final class PdfObjectGraphReaderTest extends TestCase
         $handler = new Aes256StandardSecurityHandler('', 'owner', -4, true);
         $objects = self::PAGES;
         foreach ($streams as $number => $body) {
-            $objects[$number] = [substr($body, 0, (int) strpos($body, "\nstream")), "q\nQ\n"];
+            // With a cyclic /Length the data ends at the EOL before "endstream" (§7.3.8.1), so cipher text
+            // that happens to end in CR or LF is ambiguous there; pick an IV that avoids it.
+            do {
+                $cipherText = $handler->encrypt("q\nQ\n", $number, 0);
+            } while (in_array(substr($cipherText, -1), ["\r", "\n"], true));
+            $objects[$number] = [substr($body, 0, (int) strpos($body, "\nstream")), $cipherText, false];
         }
         $document = EncryptedPdfDocument::open(ProtectionPdfFixtures::encrypted($handler, $objects));
         self::assertNotNull($document);

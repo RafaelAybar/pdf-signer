@@ -932,6 +932,7 @@ php bin/signer-sign --help
   - Baseline-T: Baseline-B + RFC3161
   - Baseline-LT: Baseline-T + `DSS` (`Certs`, `OCSPs`, `CRLs`, `VRI`) with best-effort evidence collection depending on chain endpoint availability
   - Baseline-LTA: Baseline-LT + additional archival `Document Timestamp`
+- Before an LT/LTA signature is produced, the signing certificate is checked against the OCSP responders listed in its AIA, natively (no `openssl` CLI). A verified, current "revoked" answer stops signing; unreachable, unverifiable or stale answers are inconclusive and do not block. Only RSA PKCS#1 v1.5 and ECDSA response signatures are verified: OCSP responses signed with RSASSA-PSS or EdDSA (Ed25519/Ed448) are not supported and are treated as inconclusive.
 - Default appearance uses `page = 0` and an internal default rectangle; for full control use `withAppearance(...)`.
 - Supported PNG bit depths: 1, 2, 4, 8, and 16 bits per channel. 16-bit RGBA and grayscale-alpha PNGs are fully supported including SMask alpha extraction.
 - PDF parsing (classic xref, xref streams, object streams, `/Prev`, hybrid `/XRefStm`) is implemented in [`signerphp/pdf-core`](https://packagist.org/packages/signerphp/pdf-core).
