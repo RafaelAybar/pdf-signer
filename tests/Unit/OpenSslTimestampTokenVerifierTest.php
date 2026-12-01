@@ -6,8 +6,6 @@ namespace SignerPHP\PdfSigner\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
-use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Asn1Node;
-use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\DetachedCmsAssembler;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\LocalPrivateKeySignatureProvider;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\OpenSslTimestampTokenVerifier;
@@ -155,22 +153,16 @@ final class OpenSslTimestampTokenVerifierTest extends TestCase
     }
 
     /**
-     * Signs $tstInfo as a real TimeStampToken: an attached CMS without signed attributes, so its
-     * encapsulated content type can be set to id-ct-TSTInfo without invalidating the signature.
+     * Signs $tstInfo as a real TimeStampToken: an attached CMS with eContentType id-ct-TSTInfo and
+     * signed content-type and message-digest attributes.
      */
     private function verifyWithOpenSslOutput(string $tstInfo, string $signerCertificate): SignatureCryptoVerification
     {
         $name = basename($signerCertificate, '.crt');
-        $cms = CmsTestFactory::sign($tstInfo, attached: true, identity: [
+        $token = CmsTestFactory::signWithAttributes($tstInfo, '1.2.840.113549.1.9.16.1.4', [
             'cert' => (string) file_get_contents(self::$dir.'/'.$name.'.crt'),
             'key' => (string) file_get_contents(self::$dir.'/'.$name.'.key'),
-        ], flags: OPENSSL_CMS_NOATTR);
-        $token = CmsTestFactory::mapSignedDataFields($cms, static function (array $fields): array {
-            $eContent = Asn1Node::read($fields[2])->child(1)->encoded;
-            $fields[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.9.16.1.4').$eContent);
-
-            return $fields;
-        });
+        ]);
 
         return (new OpenSslTimestampTokenVerifier)->verify(self::CONTENT, str_pad(bin2hex($token), 2 * strlen($token) + 64, '0'));
     }

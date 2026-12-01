@@ -33,6 +33,8 @@ final class CmsSignatureVerifier
         '1.2.840.10045.4.3.4' => 'sha512',
     ];
 
+    private const OID_DATA = '1.2.840.113549.1.7.1';
+
     /** Key algorithms used as signature algorithm, signing with the SignerInfo digest algorithm. */
     private const BARE_KEY_ALGORITHMS = [
         '1.2.840.113549.1.1.1', // rsaEncryption
@@ -114,6 +116,11 @@ final class CmsSignatureVerifier
     {
         $signedAttributes = $signerInfo->signedAttributesDer();
         if ($signedAttributes === null) {
+            // RFC 5652, 5.3: signedAttrs must be present when the content type is not id-data.
+            if ($signedData->encapsulatedContentType !== self::OID_DATA) {
+                throw new \UnexpectedValueException('CMS signature without signed attributes must encapsulate id-data content.');
+            }
+
             return $content;
         }
 
@@ -136,6 +143,9 @@ final class CmsSignatureVerifier
     private function verifySignatureValue(CmsSignerInfo $signerInfo, string $signedBytes, \OpenSSLAsymmetricKey $publicKey, string $digest): bool
     {
         $algorithm = $signerInfo->signatureAlgorithm;
+        if (! $this->keyMatchesAlgorithm($algorithm, $publicKey)) {
+            return false;
+        }
         if ($algorithm === self::OID_RSASSA_PSS) {
             return $this->verifyRsaPss($signedBytes, $signerInfo->signature, $publicKey, $signerInfo->signatureAlgorithmParameters);
         }
@@ -149,18 +159,34 @@ final class CmsSignatureVerifier
     }
 
     /**
+     * The signature algorithm names the key family (RSA under PKCS#1, EC under ANSI X9.62);
+     * a key of another family must not be used to verify it.
+     */
+    private function keyMatchesAlgorithm(string $algorithm, \OpenSSLAsymmetricKey $publicKey): bool
+    {
+        $expected = match (true) {
+            str_starts_with($algorithm, '1.2.840.113549.1.1.') => OPENSSL_KEYTYPE_RSA,
+            str_starts_with($algorithm, '1.2.840.10045.') => OPENSSL_KEYTYPE_EC,
+            default => null,
+        };
+        if ($expected === null) {
+            return true;
+        }
+
+        $details = openssl_pkey_get_details($publicKey);
+
+        return is_array($details) && ($details['type'] ?? null) === $expected;
+    }
+
+    /**
      * RSASSA-PSS (RFC 8017, 8.1.2 and 9.1.2); PHP's openssl_verify() has no PSS padding.
      */
     private function verifyRsaPss(string $message, string $signature, \OpenSSLAsymmetricKey $publicKey, ?Asn1Node $parameters): bool
     {
         [$hash, $mgfHash, $saltLength] = $this->pssParameters($parameters);
 
-        $details = openssl_pkey_get_details($publicKey);
-        if (! is_array($details) || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_RSA) {
-            return false;
-        }
-
-        $modulusBits = (int) $details['bits'];
+        // keyMatchesAlgorithm() has established that this is an RSA key.
+        $modulusBits = (int) ((openssl_pkey_get_details($publicKey) ?: [])['bits'] ?? 0);
         $modulusLength = intdiv($modulusBits + 7, 8);
         if (strlen($signature) !== $modulusLength) {
             return false;
@@ -203,7 +229,8 @@ final class CmsSignatureVerifier
     }
 
     /**
-     * RSASSA-PSS-params defaults: SHA-1, MGF1 with SHA-1, 20-byte salt, trailer field 1.
+     * RSASSA-PSS-params defaults: SHA-1, MGF1 with SHA-1, 20-byte salt, trailer field 1. The
+     * parameters themselves are mandatory (RFC 4056, 2.2); an empty SEQUENCE selects the defaults.
      *
      * @return array{0:string, 1:string, 2:int}
      */
@@ -213,7 +240,7 @@ final class CmsSignatureVerifier
         $mgfHash = 'sha1';
         $saltLength = 20;
         if ($parameters === null || $parameters->tag === 0x05) {
-            return [$hash, $mgfHash, $saltLength];
+            throw new \UnexpectedValueException('RSASSA-PSS parameters are missing.');
         }
 
         foreach ($parameters->expectTag(Asn1Node::TAG_SEQUENCE)->children() as $field) {
@@ -270,39 +297,12 @@ final class CmsSignatureVerifier
     private function signerCertificate(array $certificates, CmsSignerInfo $signerInfo): ?string
     {
         foreach ($certificates as $certificate) {
-            if ($signerInfo->issuerAndSerialNumber !== null && self::issuerAndSerialNumber($certificate) === $signerInfo->issuerAndSerialNumber) {
-                return $certificate;
-            }
-            if ($signerInfo->subjectKeyIdentifier !== null && self::subjectKeyIdentifier($certificate) === $signerInfo->subjectKeyIdentifier) {
+            if ($signerInfo->identifiesCertificate($certificate)) {
                 return $certificate;
             }
         }
 
         return null;
-    }
-
-    private static function issuerAndSerialNumber(string $certificateDer): ?string
-    {
-        // TBSCertificate { [0] version?, serialNumber, signature, issuer, ... }
-        try {
-            $tbs = Asn1Node::readExact($certificateDer)->expectTag(Asn1Node::TAG_SEQUENCE)->child(0, Asn1Node::TAG_SEQUENCE);
-            $fields = $tbs->children();
-            $offset = ($fields[0] ?? null)?->tag === 0xA0 ? 1 : 0;
-            $serial = ($fields[$offset] ?? throw new \UnexpectedValueException('Certificate has no serial number.'))->expectTag(Asn1Node::TAG_INTEGER);
-            $issuer = ($fields[$offset + 2] ?? throw new \UnexpectedValueException('Certificate has no issuer.'))->expectTag(Asn1Node::TAG_SEQUENCE);
-        } catch (\UnexpectedValueException) {
-            return null;
-        }
-
-        return Der::sequence($issuer->encoded.$serial->encoded);
-    }
-
-    private static function subjectKeyIdentifier(string $certificateDer): ?string
-    {
-        $parsed = @openssl_x509_parse(self::pem($certificateDer));
-        $identifier = is_array($parsed) ? ($parsed['extensions']['subjectKeyIdentifier'] ?? null) : null;
-
-        return is_string($identifier) ? (string) hex2bin(str_replace(':', '', $identifier)) : null;
     }
 
     private static function pem(string $der): string

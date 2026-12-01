@@ -21,6 +21,8 @@ final class CmsSignatureVerifierTest extends TestCase
 
     private const OID_RSASSA_PSS = '06092a864886f70d01010a';
 
+    private const OID_MD5 = '1.2.840.113549.2.5';
+
     public function test_verifies_detached_rsa_and_ecdsa_signatures(): void
     {
         foreach (['rsa', 'ec'] as $type) {
@@ -119,9 +121,13 @@ final class CmsSignatureVerifierTest extends TestCase
         $content = CmsTestFactory::fixture('content.bin');
         self::assertSame('Unsupported CMS signature algorithm 1.3.101.112.', $this->verify(CmsTestFactory::fixture('ed25519.der'), $content)->message);
 
-        // sha256 -> sha3-256 (2.16.840.1.101.3.4.2.8) in both digestAlgorithms and the SignerInfo.
-        $cms = str_replace((string) hex2bin(self::OID_SHA256), (string) hex2bin('0609608648016503040208'), CmsTestFactory::sign(self::CONTENT));
-        self::assertSame('Unsupported CMS digest algorithm 2.16.840.1.101.3.4.2.8.', $this->verify($cms, self::CONTENT)->message);
+        // SignerInfo digestAlgorithm sha256 -> md5 (1.2.840.113549.2.5).
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign(self::CONTENT), static function (array $fields): array {
+            $fields[2] = Der::algorithmIdentifier(self::OID_MD5);
+
+            return $fields;
+        });
+        self::assertSame('Unsupported CMS digest algorithm 1.2.840.113549.2.5.', $this->verify($cms, self::CONTENT)->message);
     }
 
     public function test_rejects_unsupported_rsassa_pss_parameters(): void
@@ -148,11 +154,27 @@ final class CmsSignatureVerifierTest extends TestCase
             self::assertSame($message, $this->verify($mutated, $content)->message);
         }
 
-        // hashAlgorithm sha256 -> sha3-256 inside the parameters (the first sha256 after the PSS OID).
-        $position = strpos($tail, (string) hex2bin(self::OID_SHA256));
-        self::assertNotFalse($position);
-        $mutated = $head.substr_replace($tail, (string) hex2bin('0609608648016503040208'), $position, 11);
+        // hashAlgorithm md5 inside the parameters.
+        $mutated = CmsTestFactory::mapFirstSignerInfoFields($cms, static function (array $fields): array {
+            $fields[4] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.1.10').Der::sequence(Der::contextSpecific(0, Der::algorithmIdentifier(self::OID_MD5))));
+
+            return $fields;
+        });
         self::assertSame('Unsupported RSASSA-PSS hash algorithm.', $this->verify($mutated, $content)->message);
+    }
+
+    public function test_rsassa_pss_requires_parameters(): void
+    {
+        $content = CmsTestFactory::fixture('content.bin');
+        foreach (['absent' => '', 'NULL' => Der::null()] as $case => $parameters) {
+            $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::fixture('rsa-pss-sha1-defaults.der'), static function (array $fields) use ($parameters): array {
+                $fields[4] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.1.10').$parameters);
+
+                return $fields;
+            });
+
+            self::assertSame('RSASSA-PSS parameters are missing.', $this->verify($cms, $content)->message, $case);
+        }
     }
 
     public function test_rsassa_pss_is_rejected_for_a_non_rsa_key(): void
@@ -161,13 +183,71 @@ final class CmsSignatureVerifierTest extends TestCase
         $cms = CmsTestFactory::mapFirstSignerInfoFields(
             CmsTestFactory::sign(self::CONTENT, identity: CmsTestFactory::identity('ec')),
             static function (array $fields): array {
-                $fields[4] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.1.10'));
+                $fields[4] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.1.10').Der::sequence(''));
 
                 return $fields;
             },
         );
 
         self::assertSame('CMS signature value does not verify with the signer certificate.', $this->verify($cms, self::CONTENT)->message);
+    }
+
+    public function test_the_key_family_must_match_the_signature_algorithm(): void
+    {
+        // An RSA signature relabelled as ecdsa-with-SHA256: the RSA key must not be used for it.
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign(self::CONTENT), static function (array $fields): array {
+            $fields[4] = Der::algorithmIdentifier('1.2.840.10045.4.3.2', false);
+
+            return $fields;
+        });
+        self::assertSame('CMS signature value does not verify with the signer certificate.', $this->verify($cms, self::CONTENT)->message);
+
+        // And an ECDSA signature relabelled as sha256WithRSAEncryption.
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign(self::CONTENT, identity: CmsTestFactory::identity('ec')), static function (array $fields): array {
+            $fields[4] = Der::algorithmIdentifier('1.2.840.113549.1.1.11');
+
+            return $fields;
+        });
+        self::assertSame('CMS signature value does not verify with the signer certificate.', $this->verify($cms, self::CONTENT)->message);
+    }
+
+    public function test_a_signature_without_signed_attributes_must_encapsulate_id_data(): void
+    {
+        // NOATTR signature over the content; the eContentType is then rewritten to id-ct-TSTInfo.
+        $cms = CmsTestFactory::mapSignedDataFields(CmsTestFactory::sign(self::CONTENT, attached: true, flags: OPENSSL_CMS_NOATTR), static function (array $fields): array {
+            $fields[2] = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.9.16.1.4').Asn1Node::read($fields[2])->child(1)->encoded);
+
+            return $fields;
+        });
+
+        self::assertSame('CMS signature without signed attributes must encapsulate id-data content.', $this->verify($cms)->message);
+    }
+
+    public function test_accepts_a_constructed_octet_string_signature_value(): void
+    {
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign(self::CONTENT), static function (array $fields): array {
+            $signature = Asn1Node::read($fields[5])->content;
+            $half = intdiv(strlen($signature), 2);
+            $fields[5] = "\x24\x80".Der::octetString(substr($signature, 0, $half)).Der::octetString(substr($signature, $half))."\x00\x00";
+
+            return $fields;
+        });
+
+        $result = $this->verify($cms, self::CONTENT);
+        self::assertTrue($result->valid, (string) $result->message);
+    }
+
+    public function test_repeated_unsigned_attributes_do_not_invalidate_the_signature(): void
+    {
+        $cms = CmsTestFactory::mapFirstSignerInfoFields(CmsTestFactory::sign(self::CONTENT), static function (array $fields): array {
+            $attribute = Der::sequence(Der::objectIdentifier('1.2.840.113549.1.9.16.2.14').Der::set(Der::null()));
+            $fields[] = Der::contextSpecific(1, $attribute.$attribute);
+
+            return $fields;
+        });
+
+        $result = $this->verify($cms, self::CONTENT);
+        self::assertTrue($result->valid, (string) $result->message);
     }
 
     public function test_rsassa_pss_rejects_a_signature_of_the_wrong_length(): void

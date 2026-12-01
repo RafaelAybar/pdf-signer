@@ -41,7 +41,7 @@ final class OpenSslRfc3161TstInfoTest extends TestCase
         $signature = 'signature-bytes';
         $tstInfo = self::tstInfo($scenario, $signature);
         // A real signature over the crafted TSTInfo, so only the TSTInfo checks can fail.
-        $token = CmsTestFactory::sign($tstInfo, attached: true);
+        $token = CmsTestFactory::signWithAttributes($tstInfo, '1.2.840.113549.1.9.16.1.4');
 
         if (! $valid) {
             $this->expectException(SignProcessException::class);

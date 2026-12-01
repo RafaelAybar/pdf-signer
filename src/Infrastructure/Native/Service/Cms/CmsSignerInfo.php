@@ -119,6 +119,43 @@ final readonly class CmsSignerInfo
         return $values[0];
     }
 
+    /**
+     * Whether $certificateDer is the certificate this SignerInfo's sid names, by
+     * issuerAndSerialNumber or subjectKeyIdentifier (RFC 5652, 5.3).
+     */
+    public function identifiesCertificate(string $certificateDer): bool
+    {
+        if ($this->issuerAndSerialNumber !== null) {
+            return self::issuerAndSerialNumber($certificateDer) === $this->issuerAndSerialNumber;
+        }
+
+        return self::subjectKeyIdentifier($certificateDer) === $this->subjectKeyIdentifier;
+    }
+
+    private static function issuerAndSerialNumber(string $certificateDer): ?string
+    {
+        // TBSCertificate { [0] version?, serialNumber, signature, issuer, ... }
+        try {
+            $tbs = Asn1Node::readExact($certificateDer)->expectTag(Asn1Node::TAG_SEQUENCE)->child(0, Asn1Node::TAG_SEQUENCE);
+            $fields = $tbs->children();
+            $offset = ($fields[0] ?? null)?->tag === 0xA0 ? 1 : 0;
+            $serial = ($fields[$offset] ?? throw new \UnexpectedValueException('Certificate has no serial number.'))->expectTag(Asn1Node::TAG_INTEGER);
+            $issuer = ($fields[$offset + 2] ?? throw new \UnexpectedValueException('Certificate has no issuer.'))->expectTag(Asn1Node::TAG_SEQUENCE);
+        } catch (\UnexpectedValueException) {
+            return null;
+        }
+
+        return Der::sequence($issuer->encoded.$serial->encoded);
+    }
+
+    private static function subjectKeyIdentifier(string $certificateDer): ?string
+    {
+        $parsed = @openssl_x509_parse("-----BEGIN CERTIFICATE-----\n".chunk_split(base64_encode($certificateDer), 64, "\n")."-----END CERTIFICATE-----\n");
+        $identifier = is_array($parsed) ? ($parsed['extensions']['subjectKeyIdentifier'] ?? null) : null;
+
+        return is_string($identifier) ? (string) hex2bin(str_replace(':', '', $identifier)) : null;
+    }
+
     private static function algorithmOid(Asn1Node $algorithmIdentifier): string
     {
         return $algorithmIdentifier->expectTag(Asn1Node::TAG_SEQUENCE)->child(0)->oid();
