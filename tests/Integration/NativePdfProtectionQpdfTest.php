@@ -10,6 +10,7 @@ use SignerPHP\PdfSigner\Application\DTO\ProtectionOptionsDto;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\EncryptedPdfDocument;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfEncryptedDocumentWriter;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraphReader;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\NativePdfProtectionApplier;
 use SignerPHP\PdfSigner\Tests\Support\PdfFixtureFactory;
 use SignerPHP\PdfSigner\Tests\Support\ProtectionPdfFixtures;
@@ -224,12 +225,15 @@ final class NativePdfProtectionQpdfTest extends TestCase
     public function test_opens_revision_4_files_whose_passwords_qpdf_wrote_in_pdf_doc_encoding(): void
     {
         $input = $this->tempFile(PdfFixtureFactory::minimalPdf());
-        foreach (['AES-128' => ['--bits=128', '--use-aes=y'], 'RC4-128' => ['--bits=128', '--use-aes=n']] as $name => $options) {
+        // Without --force-V4, qpdf writes 128-bit RC4 as /V 2 /R 3.
+        foreach (['AES-128' => ['--bits=128', '--use-aes=y'], 'RC4-128' => ['--bits=128', '--use-aes=n', '--force-V4']] as $name => $options) {
             $output = $this->tempFile('');
             [$exitCode, $message] = $this->qpdf(['--allow-weak-crypto', '--encrypt', '--user-password=p€ss—“ok”', '--owner-password=dono€', ...$options, '--', $input, $output]);
             self::assertSame(0, $exitCode, $message);
 
             $content = (string) file_get_contents($output);
+            $encrypt = (new PdfObjectGraphReader)->encryption($content)['encrypt'];
+            self::assertSame(['4', '4'], [$encrypt?->rawToken('V'), $encrypt?->rawToken('R')], $name);
             foreach (['p€ss—“ok”', 'dono€'] as $password) {
                 self::assertNotNull(EncryptedPdfDocument::open($content, $password), "$name / $password");
             }
