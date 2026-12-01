@@ -147,6 +147,7 @@ final class X509PathValidatorTest extends TestCase
             'RSASSA-PSS with SHA-256' => ['leaf-pss-sha256', ['int-rsa'], ['root']],
             'expired intermediate first, then its renewal' => ['leaf-renewed', ['int-old', 'int-renewed'], ['root']],
             'renewed intermediate first, then the expired one' => ['leaf-renewed', ['int-renewed', 'int-old'], ['root']],
+            'expired intermediate in the trust store, renewal in the CMS' => ['leaf-renewed', ['int-renewed'], ['int-old', 'root']],
         ];
     }
 

@@ -221,6 +221,10 @@ final class X509PathCertificateTest extends TestCase
             'trailing bytes' => [$valid."\x00"],
             'truncated' => [substr($valid, 0, -3)],
             'tbs not a sequence' => [Der::sequence(Der::octetString('x'))],
+            'version 4 (unknown)' => [self::certificate(version: 3)],
+            'empty version INTEGER' => [self::certificate(versionInteger: Der::tlv(0x02, ''))],
+            'two-octet version' => [self::certificate(versionInteger: Der::tlv(0x02, "\x01\x02"))],
+            'version not an INTEGER' => [self::certificate(versionInteger: Der::octetString("\x02"))],
             'serial not an integer' => [self::certificate(serial: Der::octetString("\x01"))],
             'bad UTCTime' => [self::certificate(notBefore: Der::tlv(0x17, '99010100000Z'))],
             'February 30 (no silent roll-over)' => [self::certificate(notBefore: Der::tlv(0x17, '250230000000Z'))],
@@ -248,9 +252,10 @@ final class X509PathCertificateTest extends TestCase
         string $signatureAlgorithm = '1.2.840.113549.1.1.11',
         ?string $outerAlgorithm = null,
         ?string $subject = null,
+        ?string $versionInteger = null,
     ): string {
         $name = static fn (string $cn): string => Der::sequence(Der::set(Der::sequence(Der::objectIdentifier('2.5.4.3').Der::tlv(0x0C, $cn))));
-        $tbs = ($version !== null ? Der::contextSpecific(0, Der::tlv(0x02, chr($version))) : '')
+        $tbs = ($versionInteger !== null ? Der::contextSpecific(0, $versionInteger) : ($version !== null ? Der::contextSpecific(0, Der::tlv(0x02, chr($version))) : ''))
             .($serial ?? Der::tlv(0x02, "\x01"))
             .Der::algorithmIdentifier('1.2.840.113549.1.1.11')
             .$name($issuer)

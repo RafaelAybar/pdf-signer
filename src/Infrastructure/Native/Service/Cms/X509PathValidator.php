@@ -175,10 +175,10 @@ final readonly class X509PathValidator
      * Possible issuers of $certificate: subject matches its issuer name (byte-equal or after
      * canonicalization, as OpenSSL compares names) and, when both sides carry
      * key identifiers, SKI equals its AKI. Certificates whose subject and key are already on the
-     * path are skipped (no loops), as are exact duplicates and untrusted copies of a trust anchor
-     * (the anchor is preferred). Other certificates sharing a subject and key, such as an expired
-     * intermediate and its renewal, stay separate candidates so the search can fall back to the
-     * next one; maxSignatureChecks bounds that search.
+     * path are skipped (no loops), as are exact duplicates. Other certificates sharing a subject
+     * and key, such as an expired intermediate and its renewal, stay separate candidates so the
+     * search can fall back to the next one, even when the expired copy is a trust anchor; trust
+     * anchors are still tried first. maxSignatureChecks bounds that search.
      *
      * @param  list<X509PathCertificate>  $path
      * @param  list<X509PathCertificate>  $trusted
@@ -200,8 +200,8 @@ final readonly class X509PathValidator
                         continue 2;
                     }
                 }
-                foreach ($candidates as [$known, $knownIsAnchor]) {
-                    if ($known->der === $issuer->der || ($knownIsAnchor && ! $isAnchor && $known->hasSameIdentityAs($issuer))) {
+                foreach ($candidates as [$known]) {
+                    if ($known->der === $issuer->der) {
                         continue 2;
                     }
                 }

@@ -189,8 +189,12 @@ final readonly class X509PathCertificate
             $offset = 0;
             [$tag, $value, $next] = Der::readTlvStrict($tbs, $offset);
             if ($tag === 0xA0) {
-                [, $versionInteger] = Der::readTlvStrict($value);
-                $version = ord($versionInteger[strlen($versionInteger) - 1]) + 1;
+                [$versionTag, $versionInteger] = Der::readTlvStrict($value);
+                // Version is v1(0), v2(1) or v3(2): a one-octet INTEGER.
+                if ($versionTag !== 0x02 || strlen($versionInteger) !== 1 || ord($versionInteger) > 2) {
+                    return null;
+                }
+                $version = ord($versionInteger) + 1;
                 $offset = $next;
             }
 
