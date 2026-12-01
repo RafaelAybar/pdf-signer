@@ -118,6 +118,40 @@ final class PdfObjectGraphReaderTest extends TestCase
         self::assertEquals(new PdfArrayNode([new PdfRawNode('null')]), self::dictionary($stream)->get('DecodeParms'));
     }
 
+    /**
+     * @return iterable<string, array{0: StandardSecurityHandlerInterface, 1: string, 2: array<int, string>}>
+     */
+    public static function indirectParameterArrays(): iterable
+    {
+        foreach (self::handlers() as $name => [$handler]) {
+            yield "{$name}, indirect array" => [$handler, '9 0 R', [9 => '[<< /Name /Identity >> << /Predictor 1 >>]']];
+            yield "{$name}, indirect element" => [$handler, '[9 0 R << /Predictor 1 >>]', [9 => '<< /Name /Identity >>']];
+            yield "{$name}, indirect array with an indirect element" => [$handler, '9 0 R', [9 => '[10 0 R << /Predictor 1 >>]', 10 => '<< /Name /Identity >>']];
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $objects
+     */
+    #[DataProvider('indirectParameterArrays')]
+    public function test_indirect_parameter_arrays_select_the_crypt_parameters(StandardSecurityHandlerInterface $handler, string $parameters, array $objects): void
+    {
+        $data = (string) gzcompress("q\nQ\n");
+        $document = EncryptedPdfDocument::open(ProtectionPdfFixtures::encrypted($handler, self::PAGES + [
+            4 => ['<< /Length %LENGTH% /Filter [/Crypt /FlateDecode] /DecodeParms '.$parameters.' >>', $data, false],
+        ] + $objects));
+        self::assertNotNull($document);
+
+        $stream = (new PdfObjectGraphReader)->read($document->plainMirror())->objects[4];
+        self::assertSame($data, $stream->stream);
+        self::assertEquals(new PdfArrayNode([new PdfRawNode('/FlateDecode')]), self::dictionary($stream)->get('Filter'));
+        // The parameters of the remaining filter are kept.
+        $remaining = self::dictionary($stream)->get('DecodeParms');
+        self::assertInstanceOf(PdfArrayNode::class, $remaining);
+        self::assertInstanceOf(PdfDictionaryNode::class, $remaining->items[0]);
+        self::assertSame('1', $remaining->items[0]->rawToken('Predictor'));
+    }
+
     #[DataProvider('handlers')]
     public function test_a_crypt_filter_naming_the_default_stream_filter_decrypts_the_stream(StandardSecurityHandlerInterface $handler): void
     {

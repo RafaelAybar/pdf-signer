@@ -425,15 +425,17 @@ final class PdfObjectGraphReader
             throw new ProtectionProcessException(sprintf('Stream object %d applies the /Crypt filter after another filter.', $objectNumber));
         }
 
-        $parameters = $dictionary->get('DecodeParms');
-        $parameter = $filter instanceof PdfArrayNode
+        // The parameters, and each element of a parameter array, may be stored in another object (an
+        // indirect reference, §7.3.10).
+        $dereference = static function (?PdfNode $node) use ($resolve): ?PdfNode {
+            $reference = $node instanceof PdfRawNode ? self::referencedObjectNumber($node->token) : null;
+
+            return $reference === null ? $node : ($resolve($reference) ?? new PdfRawNode('null'));
+        };
+        $parameters = $dereference($dictionary->get('DecodeParms'));
+        $parameter = $dereference($filter instanceof PdfArrayNode
             ? ($parameters instanceof PdfArrayNode ? ($parameters->items[0] ?? null) : $parameters)
-            : $parameters;
-        // The parameters may be stored in another object (an indirect reference, §7.3.10).
-        $reference = $parameter instanceof PdfRawNode ? self::referencedObjectNumber($parameter->token) : null;
-        if ($reference !== null) {
-            $parameter = $resolve($reference) ?? new PdfRawNode('null');
-        }
+            : $parameters);
         if ($parameter instanceof PdfRawNode && $parameter->token === 'null') {
             $parameter = null;
         }
