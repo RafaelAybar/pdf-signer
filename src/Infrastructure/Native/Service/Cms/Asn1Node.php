@@ -227,7 +227,9 @@ final readonly class Asn1Node
             $length = $first;
         }
 
-        if ($position + $length > $total) {
+        // On 32-bit PHP a four-octet length can overflow into a negative number, which would make the
+        // element end before it starts; it never wraps to a small positive value.
+        if ($length < 0 || $position + $length > $total) {
             throw new \UnexpectedValueException('ASN.1 element exceeds its container.');
         }
 

@@ -65,6 +65,8 @@ final class Asn1NodeTest extends TestCase
             'more than four length bytes' => ["\x30\x85\x00\x00\x00\x00\x01", 'Unsupported ASN.1 length.'],
             'length bytes cut short' => ["\x30\x82\x01", 'Truncated ASN.1 length.'],
             'value past the end' => ["\x30\x05\x02\x01\x00", 'ASN.1 element exceeds its container.'],
+            // Overflows to -6 on 32-bit PHP; must be rejected there too, not loop at the same offset.
+            'four-octet length near the integer limit' => ["\x30\x80\x04\x84\xFF\xFF\xFF\xFA\x00\x00", 'ASN.1 element exceeds its container.'],
         ];
     }
 
