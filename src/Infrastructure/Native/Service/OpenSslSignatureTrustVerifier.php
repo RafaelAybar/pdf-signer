@@ -8,7 +8,7 @@ use SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\SignatureCertificateCollectorInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\TimeAwareSignatureTrustVerifierInterface;
-use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\CmsSignedData;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509PathValidator;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\SignatureTrustVerification;
 
@@ -117,37 +117,17 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
     private function signerCertificateIndex(string $signatureHex, array $certificatesDer): ?int
     {
         try {
-            if ($signatureHex === '' || strlen($signatureHex) % 2 !== 0 || ! ctype_xdigit($signatureHex)) {
-                return null;
-            }
-            $cms = (string) hex2bin($signatureHex);
-            [, $contentInfo] = Der::readTlvStrict($cms);
-            [, , $offset] = Der::readTlvStrict($contentInfo);
-            [, $explicit] = Der::readTlvStrict($contentInfo, $offset);
-            [, $signedData] = Der::readTlvStrict($explicit);
-
-            // version, digestAlgorithms, encapContentInfo, [0] certificates?, [1] crls?, signerInfos
-            $offset = 0;
-            for ($field = 0; $field < 3; $field++) {
-                [, , $offset] = Der::readTlvStrict($signedData, $offset);
-            }
-            do {
-                [$tag, $value, $next] = Der::readTlvStrict($signedData, $offset);
-                $offset = $next;
-            } while ($tag === 0xA0 || $tag === 0xA1);
-
-            [, $signerInfo] = Der::readTlvStrict($value);
-            [, , $offset] = Der::readTlvStrict($signerInfo);
-            [$sidTag, $sid, $sidEnd] = Der::readTlvStrict($signerInfo, $offset);
-            $sidDer = substr($signerInfo, $offset, $sidEnd - $offset);
-        } catch (\Throwable) {
+            $signerInfo = CmsSignedData::fromHex($signatureHex)->signerInfos[0] ?? null;
+        } catch (\UnexpectedValueException) {
+            return null;
+        }
+        if ($signerInfo === null) {
             return null;
         }
 
         $match = null;
         foreach ($certificatesDer as $index => $certificateDer) {
-            if (($sidTag === 0x30 && $this->issuerAndSerial($certificateDer) === $sidDer)
-                || ($sidTag === 0x80 && $this->subjectKeyIdentifier($certificateDer) === $sid)) {
+            if ($signerInfo->identifiesCertificate($certificateDer)) {
                 if ($match !== null && $certificatesDer[$match] !== $certificateDer) {
                     return null;
                 }
@@ -156,34 +136,6 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
         }
 
         return $match;
-    }
-
-    /**
-     * DER of IssuerAndSerialNumber { issuer Name, serialNumber } built from the certificate's TBS.
-     */
-    private function issuerAndSerial(string $certificateDer): ?string
-    {
-        try {
-            [, $certificate] = Der::readTlvStrict($certificateDer);
-            [, $tbs] = Der::readTlvStrict($certificate);
-            [$tag, , $offset] = Der::readTlvStrict($tbs);
-            $serialStart = $tag === 0xA0 ? $offset : 0;
-            [, , $serialEnd] = Der::readTlvStrict($tbs, $serialStart);
-            [, , $algorithmEnd] = Der::readTlvStrict($tbs, $serialEnd);
-            [, , $issuerEnd] = Der::readTlvStrict($tbs, $algorithmEnd);
-        } catch (\Throwable) {
-            return null;
-        }
-
-        return Der::sequence(substr($tbs, $algorithmEnd, $issuerEnd - $algorithmEnd).substr($tbs, $serialStart, $serialEnd - $serialStart));
-    }
-
-    private function subjectKeyIdentifier(string $certificateDer): ?string
-    {
-        $parsed = @openssl_x509_parse((string) $this->derToPem($certificateDer));
-        $ski = is_array($parsed) ? ($parsed['extensions']['subjectKeyIdentifier'] ?? null) : null;
-
-        return is_string($ski) ? (string) hex2bin(str_replace(':', '', $ski)) : null;
     }
 
     private function derToPem(string $der): ?string

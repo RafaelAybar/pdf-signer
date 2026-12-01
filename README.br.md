@@ -489,6 +489,18 @@ $signedProtectedPdf = Signer::signer()
 file_put_contents('/tmp/output-protected-signed.pdf', $signedProtectedPdf);
 ```
 
+A revisão da assinatura de um PDF protegido é cifrada com a chave do documento, como o restante do arquivo (só o `/Contents` da assinatura fica em claro, como exige a ISO 32000-2). O mesmo vale ao assinar um PDF que já estava protegido, por exemplo numa segunda assinatura: um PDF sem senha de usuário é aberto automaticamente; caso contrário, informe a senha de usuário ou de dono.
+
+```php
+$segundaAssinatura = Signer::signer()
+ ->withPdfContent(file_get_contents('/tmp/output-protected-signed.pdf'))
+ ->withPdfPassword('senha-de-usuario-ou-de-dono') // dispensável quando o PDF não tem senha de usuário
+ ->withCertificatePath('/tmp/outro-certificado.pfx', 'senha-secreta')
+ ->sign();
+```
+
+São aceitos PDFs protegidos com AES-256 (R6), AES-128 (R4) ou RC4 (R2/R3).
+
 ### 9) Validar assinaturas digitais de um PDF
 
 ```php
@@ -623,7 +635,7 @@ Essa inspeção ajuda a explicar avisos em validadores externos (ex.: indisponib
 
 ## Diagnóstico de ambiente via CLI
 
-Use `bin/signer-doctor` para validar rapidamente dependências de runtime (versão do PHP, extensões obrigatórias, binário OpenSSL e `openssl ts`, `qpdf` e acesso ao diretório temporário).
+Use `bin/signer-doctor` para validar rapidamente dependências de runtime (versão do PHP, extensões obrigatórias, binário OpenSSL e `openssl ts` e acesso ao diretório temporário).
 
 ```bash
 php bin/signer-doctor
@@ -737,7 +749,7 @@ php bin/signer-sign --help
 ## Requisitos operacionais
 
 - Para timestamp RFC3161, o host precisa ter `openssl` com suporte ao comando `openssl ts`.
-- Para proteção de PDF por permissões, o host precisa ter `qpdf` instalado.
+- A proteção de PDF por permissões é feita em PHP puro (AES-256 por padrão, AES-128 com `keyLengthBits: 128`); nenhum binário externo é necessário.
 - Se usar TSA público padrão, considere disponibilidade/SLA em produção e prefira um provedor dedicado.
 
 ## Notas de implementação
@@ -746,6 +758,9 @@ php bin/signer-sign --help
 - A validação verifica integridade (`ByteRange`) e validade criptográfica CMS/PKCS#7 com OpenSSL. Opcionalmente, pode validar cadeia de confiança via trust store (`enableTrustChainValidation(...)`) e política Brasil (`withBrazilPolicy(...)`).
 - A validação da cadeia de confiança é feita em PHP nativo (sem o `openssl` de linha de comando) e cobre um subconjunto da RFC 5280: encadeamento de emissores, assinaturas, validade na data de referência, basicConstraints/pathLen de CA, keyCertSign e algoritmos/chaves fracos. Ela rejeita o que não aplica (extensões críticas desconhecidas, restrições de nomes e de políticas) e não verifica revogação. Os nomes de emissor e titular são comparados como o OpenSSL faz (tipos de string convertidos para UTF-8, espaços colapsados, maiúsculas/minúsculas ASCII ignoradas).
 - Todo certificado de um bundle de confiança personalizado é tratado como âncora de confiança, inclusive intermediárias que não são raízes autoassinadas (comportamento de cadeia parcial, como o `-partial_chain` do OpenSSL): a cadeia é aceita assim que alcança qualquer certificado do bundle, então inclua nele apenas os certificados em que você realmente confia. Entradas PEM `TRUSTED CERTIFICATE` do OpenSSL (com configurações auxiliares de confiança) são ignoradas e não viram âncoras; exporte-as como entradas `CERTIFICATE` comuns se devem ser confiáveis.
+- O valor das assinaturas CMS é verificado com a extensão OpenSSL do PHP: RSA PKCS#1 v1.5, RSASSA-PSS e ECDSA com SHA-1, SHA-2 ou SHA-3. Dois tipos de chave não são suportados:
+  - Ed25519/EdDSA, informado como algoritmo de assinatura não suportado, porque o `openssl_verify()` do PHP não verifica EdDSA;
+  - chaves de certificado exclusivas de RSASSA-PSS (SubjectPublicKeyInfo `id-RSASSA-PSS`, 1.2.840.113549.1.1.10), cujas assinaturas não verificam porque o PHP não as expõe como chaves RSA. Assinaturas RSASSA-PSS feitas com uma chave `rsaEncryption` comum são suportadas.
 - Perfis PAdES:
   - Baseline-B: `SubFilter /ETSI.CAdES.detached`
   - Baseline-T: Baseline-B + RFC3161
