@@ -7,6 +7,8 @@ namespace SignerPHP\PdfSigner\Tests\Integration;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Application\DTO\ProtectionOptionsDto;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfEncryptedDocumentWriter;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\NativePdfProtectionApplier;
 use SignerPHP\PdfSigner\Tests\Support\PdfFixtureFactory;
 use SignerPHP\PdfSigner\Tests\Support\ProtectionPdfFixtures;
@@ -197,6 +199,21 @@ final class NativePdfProtectionQpdfTest extends TestCase
         ksort($comparable);
 
         return $comparable;
+    }
+
+    public function test_qpdf_accepts_a_cross_reference_table_with_sparse_object_numbers(): void
+    {
+        $protected = (new PdfEncryptedDocumentWriter)->write(
+            ProtectionPdfFixtures::sparseGraph(padding: 3_000_000),
+            new Aes256StandardSecurityHandler('user', 'owner', -4, true),
+            ['0123456789abcdef', '0123456789abcdef'],
+            true,
+        );
+        // A table with every number up to 1000001 would add 20 MB.
+        self::assertLessThan(3_010_000, strlen($protected));
+
+        [$exitCode, $output] = $this->qpdf(['--check', '--password=user', $this->tempFile($protected)]);
+        self::assertSame(0, $exitCode, $output);
     }
 
     private function document(string $name): string

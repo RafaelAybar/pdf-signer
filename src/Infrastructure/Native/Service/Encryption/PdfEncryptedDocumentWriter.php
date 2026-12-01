@@ -47,11 +47,7 @@ final class PdfEncryptedDocumentWriter
         $output .= $encryptNumber." 0 obj\n".PdfObjectSerializer::serialize($handler->encryptionDictionary(), null)."\nendobj\n";
 
         $xrefOffset = strlen($output);
-        $output .= 'xref'."\n".'0 '.($encryptNumber + 1)."\n".'0000000000 65535 f'."\r\n";
-        for ($number = 1; $number <= $encryptNumber; $number++) {
-            [$offset, $generation] = $offsets[$number] ?? [0, 0];
-            $output .= sprintf('%010d %05d %s', $offset, $generation, isset($offsets[$number]) ? 'n' : 'f')."\r\n";
-        }
+        $output .= PdfCrossReferenceTable::complete($offsets);
 
         $trailer = new PdfDictionaryNode([
             ['Size', new PdfRawNode((string) ($encryptNumber + 1))],

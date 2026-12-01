@@ -53,7 +53,8 @@ final class EncryptedPdfDocument
 
     /**
      * The document in clear, as a single revision with the same object numbers. The /Encrypt object is
-     * kept (unreferenced) so numbers of objects added to the mirror never collide with it.
+     * kept (unreferenced) and the last number below the trailer /Size is always taken, so objects added
+     * to the mirror get numbers that are free in the encrypted file too.
      */
     public function plainMirror(): string
     {
@@ -70,12 +71,16 @@ final class EncryptedPdfDocument
         }
 
         $size = max(($offsets === [] ? 0 : max(array_keys($offsets))) + 1, (int) ($this->trailer->rawToken('Size') ?? '0'));
-        $xrefOffset = strlen($output);
-        $output .= "xref\n0 ".$size."\n0000000000 65535 f\r\n";
-        for ($number = 1; $number < $size; $number++) {
-            [$offset, $generation] = $offsets[$number] ?? [0, 65535];
-            $output .= sprintf('%010d %05d %s', $offset, $generation, isset($offsets[$number]) ? 'n' : 'f')."\r\n";
+        // The highest numbers often belong to the cross-reference and object streams, which the mirror
+        // drops. pdf-core numbers new objects after the highest object it finds, so a null placeholder
+        // keeps it from reusing a number that is still live in the encrypted file.
+        if ($size > 1 && ! isset($offsets[$size - 1])) {
+            $offsets[$size - 1] = [strlen($output), 0];
+            $output .= ($size - 1)." 0 obj\nnull\nendobj\n";
         }
+
+        $xrefOffset = strlen($output);
+        $output .= PdfCrossReferenceTable::complete($offsets);
 
         $trailer = new PdfDictionaryNode([['Size', new PdfRawNode((string) $size)]]);
         foreach (['Root', 'Info', 'ID'] as $key) {
@@ -172,9 +177,8 @@ final class EncryptedPdfDocument
             $output .= PdfObjectSerializer::writeObject($object, $this->handler, $this->handler->encryptMetadata);
         }
 
-        ksort($offsets);
         $xrefOffset = strlen($output);
-        $output .= "xref\n".self::xrefSubsections($offsets);
+        $output .= PdfCrossReferenceTable::update($offsets);
 
         $size = max(
             (int) ($revisionTrailer->rawToken('Size') ?? '0'),
@@ -320,39 +324,6 @@ final class EncryptedPdfDocument
         $close = (int) strpos($written, '>', $open);
 
         return [$base + $open, $base + $close + 1, $base + $byteRange + strlen('/ByteRange ')];
-    }
-
-    /**
-     * @param  array<int, array{0:int,1:int}>  $offsets  sorted by object number
-     */
-    private static function xrefSubsections(array $offsets): string
-    {
-        $sections = '';
-        $run = [];
-        $previous = null;
-        foreach ($offsets as $number => $entry) {
-            if ($previous !== null && $number !== $previous + 1) {
-                $sections .= self::xrefSubsection($run);
-                $run = [];
-            }
-            $run[$number] = $entry;
-            $previous = $number;
-        }
-
-        return $sections.self::xrefSubsection($run);
-    }
-
-    /**
-     * @param  array<int, array{0:int,1:int}>  $run
-     */
-    private static function xrefSubsection(array $run): string
-    {
-        $lines = array_key_first($run).' '.count($run)."\n";
-        foreach ($run as [$offset, $generation]) {
-            $lines .= sprintf('%010d %05d n', $offset, $generation)."\r\n";
-        }
-
-        return $lines;
     }
 
     private static function startXref(string $content): int

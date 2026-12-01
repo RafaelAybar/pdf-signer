@@ -8,8 +8,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Application\DTO\ProtectionOptionsDto;
 use SignerPHP\PdfSigner\Domain\Exception\ProtectionProcessException;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\EncryptedPdfDocument;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfArrayNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfDictionaryNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfEncryptedDocumentWriter;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraphReader;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfRawNode;
@@ -217,7 +220,7 @@ final class NativePdfProtectionApplierTest extends TestCase
         $protected = $this->protect($source, new ProtectionOptionsDto('owner'));
 
         self::assertStringNotContainsString('/Linearized', $protected);
-        self::assertStringContainsString("xref\n0 5\n0000000000 65535 f\r\n0000000000 00000 f\r\n", $protected);
+        self::assertStringContainsString("xref\n0 1\n0000000000 65535 f\r\n2 3\n", $protected);
     }
 
     public function test_uses_the_latest_revision_of_incrementally_updated_documents(): void
@@ -341,6 +344,31 @@ final class NativePdfProtectionApplierTest extends TestCase
         $this->expectExceptionMessage('Input is not a PDF document');
 
         $this->protect('plain text', new ProtectionOptionsDto('owner'));
+    }
+
+    public function test_writes_only_the_objects_present_in_the_cross_reference_table(): void
+    {
+        $protected = (new PdfEncryptedDocumentWriter)->write(
+            ProtectionPdfFixtures::sparseGraph(),
+            new Aes256StandardSecurityHandler('user', 'owner', -4, true),
+            ['0123456789abcdef', '0123456789abcdef'],
+            true,
+        );
+
+        self::assertLessThan(4096, strlen($protected));
+        self::assertStringContainsString("xref\n0 1\n0000000000 65535 f\r\n1 2\n", $protected);
+        self::assertMatchesRegularExpression('/\n1000000 2\n\d{10} 00000 n\r\n\d{10} 00000 n\r\ntrailer/', $protected);
+        self::assertStringContainsString('/Size 1000002', $protected);
+        self::assertStringContainsString('/Encrypt 1000001 0 R', $protected);
+
+        $objects = (new StandardSecurityTestDecryptor($protected))->decryptedObjects('user');
+        self::assertEquals(new PdfStringNode('far away'), $this->dictionary($objects[1000000]['value'])->get('Note'));
+
+        $document = EncryptedPdfDocument::open($protected, 'user');
+        self::assertNotNull($document);
+        $mirror = $document->plainMirror();
+        self::assertLessThan(4096, strlen($mirror));
+        self::assertSame([1, 2, 1000000, 1000001], array_keys((new PdfObjectGraphReader)->read($mirror)->objects));
     }
 
     public function test_rejects_documents_that_are_already_encrypted(): void

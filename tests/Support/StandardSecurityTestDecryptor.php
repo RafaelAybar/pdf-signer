@@ -31,18 +31,13 @@ final class StandardSecurityTestDecryptor
 
     public function __construct(public readonly string $pdf)
     {
-        if (preg_match('/xref\n0 (\d+)\n/', $pdf, $match, PREG_OFFSET_CAPTURE) !== 1) {
+        $xref = strpos($pdf, "xref\n");
+        if ($xref === false) {
             throw new RuntimeException('xref table not found');
         }
 
-        $entriesOffset = $match[0][1] + strlen($match[0][0]);
-        for ($number = 1; $number < (int) $match[1][0]; $number++) {
-            $line = substr($pdf, $entriesOffset + 20 * $number, 20);
-            if ($line[17] !== 'n') {
-                continue;
-            }
-
-            $parser = new PdfSyntaxParser($pdf, (int) substr($line, 0, 10));
+        foreach (self::inUseOffsets($pdf, $xref + 5) as $number => $offset) {
+            $parser = new PdfSyntaxParser($pdf, $offset);
             [, $generation] = (array) $parser->readObjectHeader();
             $value = $parser->parseValue();
             $stream = null;
@@ -59,6 +54,27 @@ final class StandardSecurityTestDecryptor
         $encrypt = $this->rawObjects[$this->encryptObjectNumber]['value'];
         assert($encrypt instanceof PdfDictionaryNode);
         $this->encrypt = $encrypt;
+    }
+
+    /**
+     * In-use entries of a cross-reference table made of any number of subsections.
+     *
+     * @return array<int, int> object number => byte offset
+     */
+    private static function inUseOffsets(string $pdf, int $position): array
+    {
+        $offsets = [];
+        while (preg_match('/\G(\d+) (\d+)\n/', $pdf, $header, 0, $position) === 1) {
+            $position += strlen($header[0]);
+            for ($index = 0; $index < (int) $header[2]; $index++, $position += 20) {
+                $line = substr($pdf, $position, 20);
+                if ($line[17] === 'n') {
+                    $offsets[(int) $header[1] + $index] = (int) substr($line, 0, 10);
+                }
+            }
+        }
+
+        return $offsets;
     }
 
     public function revision(): int

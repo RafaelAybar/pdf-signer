@@ -4,6 +4,14 @@ declare(strict_types=1);
 
 namespace SignerPHP\PdfSigner\Tests\Support;
 
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\Aes256StandardSecurityHandler;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfDictionaryNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfIndirectObject;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraph;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectSerializer;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfRawNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfStringNode;
+
 /**
  * Hand-built PDFs exercising the syntax the native encryption has to preserve.
  */
@@ -61,5 +69,78 @@ final class ProtectionPdfFixtures
             10 => '[(item) 1 2.5 -3 true null /Name <00ff>]',
             11 => '(standalone string)',
         ], '/Root 1 0 R /Info 5 0 R /ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]');
+    }
+
+    /**
+     * An AES-256 document whose pages sit in an encrypted object stream that has the highest object number
+     * (6), above the encryption dictionary (4) and the cross-reference stream (5): /Size 7.
+     */
+    public static function aes256WithObjectStreamLast(string $userPassword, string $ownerPassword): string
+    {
+        $handler = new Aes256StandardSecurityHandler($userPassword, $ownerPassword, -4, true);
+        $index = '';
+        $body = '';
+        foreach ([
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            3 => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>',
+        ] as $number => $object) {
+            $index .= $number.' '.strlen($body).' ';
+            $body .= $object."\n";
+        }
+        $objectStream = $handler->encrypt((string) gzcompress($index.$body), 6, 0);
+
+        $pdf = "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
+        $offsets = [4 => strlen($pdf)];
+        $pdf .= "4 0 obj\n".PdfObjectSerializer::serialize($handler->encryptionDictionary(), null)."\nendobj\n";
+        $offsets[6] = strlen($pdf);
+        $pdf .= "6 0 obj\n<< /Type /ObjStm /N 3 /First ".strlen($index).' /Filter /FlateDecode /Length '.strlen($objectStream)." >>\nstream\n"
+            .$objectStream."\nendstream\nendobj\n";
+        $offsets[5] = strlen($pdf);
+
+        $rows = pack('CNn', 0, 0, 65535);
+        foreach ([1 => 0, 2 => 1, 3 => 2] as $streamIndex) {
+            $rows .= pack('CNn', 2, 6, $streamIndex);
+        }
+        foreach ([4, 5, 6] as $number) {
+            $rows .= pack('CNn', 1, $offsets[$number], 0);
+        }
+        $pdf .= "5 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R /Encrypt 4 0 R "
+            .'/ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>] /Length '.strlen($rows)." >>\nstream\n"
+            .$rows."\nendstream\nendobj\n";
+
+        return $pdf."startxref\n".$offsets[5]."\n%%EOF\n";
+    }
+
+    /**
+     * A catalog (1), a page (2) and the page tree numbered 1000000: a cross-reference table listing every
+     * number in between would take 20 MB. $padding adds a stream of that many bytes (qpdf only accepts
+     * object numbers up to about a third of the file size).
+     */
+    public static function sparseGraph(int $padding = 0): PdfObjectGraph
+    {
+        $objects = [
+            1 => new PdfIndirectObject(1, 0, new PdfDictionaryNode([
+                ['Type', new PdfRawNode('/Catalog')],
+                ['Pages', new PdfRawNode('1000000 0 R')],
+            ])),
+            2 => new PdfIndirectObject(2, 0, new PdfDictionaryNode([
+                ['Type', new PdfRawNode('/Page')],
+                ['Parent', new PdfRawNode('1000000 0 R')],
+                ['MediaBox', new PdfRawNode('[0 0 100 100]')],
+                ['Resources', new PdfDictionaryNode],
+            ])),
+            1000000 => new PdfIndirectObject(1000000, 0, new PdfDictionaryNode([
+                ['Type', new PdfRawNode('/Pages')],
+                ['Kids', new PdfRawNode('[2 0 R]')],
+                ['Count', new PdfRawNode('1')],
+                ['Note', new PdfStringNode('far away')],
+            ])),
+        ];
+        if ($padding > 0) {
+            $objects[3] = new PdfIndirectObject(3, 0, new PdfDictionaryNode([['Length', new PdfRawNode('0')]]), str_repeat('%', $padding));
+        }
+
+        return new PdfObjectGraph('1.7', new PdfDictionaryNode([['Root', new PdfRawNode('1 0 R')]]), $objects);
     }
 }
