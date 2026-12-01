@@ -24,7 +24,8 @@ final class EncryptedPdfDocumentTest extends TestCase
         $content = $updated->content();
         self::assertStringStartsWith($document->content(), $content);
         self::assertStringNotContainsString('clear note', $content);
-        self::assertMatchesRegularExpression('/\/Prev \d+/', $content);
+        self::assertSame(1, preg_match_all('/startxref\s+(\d+)/', $document->content(), $startXrefs));
+        self::assertMatchesRegularExpression('/\/Prev '.end($startXrefs[1]).'(?!\d)/', substr($content, strlen($document->content())));
         self::assertMatchesRegularExpression('/\/Encrypt \d+ 0 R/', substr($content, strlen($document->content())));
         // The mirror writes strings as hex.
         self::assertStringContainsString('<'.bin2hex('clear note').'>', $updated->plainMirror());

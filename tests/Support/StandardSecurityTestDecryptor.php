@@ -129,18 +129,27 @@ final class StandardSecurityTestDecryptor
         $perms = $this->encrypt->get('Perms');
         assert($perms instanceof PdfStringNode);
 
-        return (string) openssl_decrypt($perms->bytes, 'aes-256-ecb', $fileKey, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING);
+        return self::checked(openssl_decrypt($perms->bytes, 'aes-256-ecb', $fileKey, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING));
+    }
+
+    private static function checked(string|false $result): string
+    {
+        if ($result === false) {
+            throw new RuntimeException('OpenSSL could not decrypt: '.(string) openssl_error_string());
+        }
+
+        return $result;
     }
 
     private function decrypt(string $fileKey, string $data, int $number, int $generation): string
     {
         if ($this->revision() === 6) {
-            return (string) openssl_decrypt(substr($data, 16), 'aes-256-cbc', $fileKey, OPENSSL_RAW_DATA, substr($data, 0, 16));
+            return self::checked(openssl_decrypt(substr($data, 16), 'aes-256-cbc', $fileKey, OPENSSL_RAW_DATA, substr($data, 0, 16)));
         }
 
         $key = md5($fileKey.substr(pack('V', $number), 0, 3).substr(pack('V', $generation), 0, 2).'sAlT', true);
 
-        return (string) openssl_decrypt(substr($data, 16), 'aes-128-cbc', $key, OPENSSL_RAW_DATA, substr($data, 0, 16));
+        return self::checked(openssl_decrypt(substr($data, 16), 'aes-128-cbc', $key, OPENSSL_RAW_DATA, substr($data, 0, 16)));
     }
 
     private static function mapStrings(PdfNode $node, callable $decrypt, bool $skipContents, ?string $key = null): PdfNode
@@ -182,13 +191,13 @@ final class StandardSecurityTestDecryptor
         if (hash_equals(substr($o, 0, 32), self::hash2b($password, substr($o, 32, 8), $u))) {
             $intermediate = self::hash2b($password, substr($o, 40, 8), $u);
 
-            return (string) openssl_decrypt($this->bytes('OE'), 'aes-256-cbc', $intermediate, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, str_repeat("\0", 16));
+            return self::checked(openssl_decrypt($this->bytes('OE'), 'aes-256-cbc', $intermediate, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, str_repeat("\0", 16)));
         }
 
         if (hash_equals(substr($u, 0, 32), self::hash2b($password, substr($u, 32, 8), ''))) {
             $intermediate = self::hash2b($password, substr($u, 40, 8), '');
 
-            return (string) openssl_decrypt($this->bytes('UE'), 'aes-256-cbc', $intermediate, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, str_repeat("\0", 16));
+            return self::checked(openssl_decrypt($this->bytes('UE'), 'aes-256-cbc', $intermediate, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, str_repeat("\0", 16)));
         }
 
         return null;
@@ -220,7 +229,7 @@ final class StandardSecurityTestDecryptor
     {
         $k = hash('sha256', $password.$salt.$userKey, true);
         for ($i = 0; $i < 64 || ord($e[strlen($e) - 1]) > $i - 32; $i++) {
-            $e = (string) openssl_encrypt(str_repeat($password.$k.$userKey, 64), 'aes-128-cbc', substr($k, 0, 16), OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, substr($k, 16, 16));
+            $e = self::checked(openssl_encrypt(str_repeat($password.$k.$userKey, 64), 'aes-128-cbc', substr($k, 0, 16), OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, substr($k, 16, 16)));
             $mod = 0;
             foreach (str_split(substr($e, 0, 16)) as $byte) {
                 $mod = ($mod * 256 + ord($byte)) % 3;

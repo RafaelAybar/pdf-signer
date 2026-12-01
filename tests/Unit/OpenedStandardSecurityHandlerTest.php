@@ -47,14 +47,23 @@ final class OpenedStandardSecurityHandlerTest extends TestCase
     {
         $opened = OpenedStandardSecurityHandler::open((new Aes256StandardSecurityHandler('', 'owner', -4, true))->encryptionDictionary(), self::ID, '');
 
-        foreach (['short' => 'too short', 'bad padding' => str_repeat("\x01", 48)] as $case => $data) {
-            try {
-                $opened->decrypt($data, 3, 0);
-                self::fail("$case: accepted");
-            } catch (ProtectionProcessException $exception) {
-                self::assertMatchesRegularExpression('/invalid length|Could not decrypt/', $exception->getMessage(), $case);
-            }
+        try {
+            $opened->decrypt('too short', 3, 0);
+            self::fail('short data accepted');
+        } catch (ProtectionProcessException $exception) {
+            self::assertStringContainsString('invalid length', $exception->getMessage());
         }
+
+        // One block after the IV: "payload" plus nine 0x09 padding bytes. Flipping the IV byte that is
+        // XOR-ed into the last plain byte turns that padding byte into 0x00, which is never valid.
+        $cipher = $opened->encrypt('payload', 3, 0);
+        self::assertSame(32, strlen($cipher));
+        $cipher[15] = chr(ord($cipher[15]) ^ 0x09);
+
+        $this->expectException(ProtectionProcessException::class);
+        $this->expectExceptionMessage('Could not decrypt data of object 3.');
+
+        $opened->decrypt($cipher, 3, 0);
     }
 
     /**
