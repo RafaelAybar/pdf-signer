@@ -49,21 +49,31 @@ final class PdfObjectGraphReader
         /** @var array<int, array{content: string, offsets: array<int, int>}> $objectStreams */
         $objectStreams = [];
 
+        // Every object is read before any is decrypted, so a stream's /Crypt parameters stored in another
+        // object can be looked up whatever the order of the cross-reference entries.
+        /** @var array<int, array{0: PdfIndirectObject, 1: bool}> $read object and whether it is stored directly */
+        $read = [];
         foreach ($document->getXrefEntries() as $objectNumber => $entry) {
             if ($objectNumber === 0 || $entry->isFree()) {
                 continue;
             }
 
-            $object = $entry->isDirectOffset()
-                ? $this->readDirectObject($pdfContent, $objectNumber, (int) $entry->offset())
-                : $this->readCompressedObject($document, $objectStreams, $objectNumber, (int) $entry->objectStreamId(), $pdfContent, $decryptor);
+            $read[$objectNumber] = [
+                $entry->isDirectOffset()
+                    ? $this->readDirectObject($pdfContent, $objectNumber, (int) $entry->offset())
+                    : $this->readCompressedObject($document, $objectStreams, $objectNumber, (int) $entry->objectStreamId(), $pdfContent, $decryptor),
+                $entry->isDirectOffset(),
+            ];
+        }
+        $resolve = static fn (int $objectNumber): ?PdfNode => ($read[$objectNumber][0] ?? null)?->value;
 
-            if ($decryptor !== null && $entry->isDirectOffset() && $objectNumber !== $encryptObjectNumber) {
-                $object = $this->decryptObject($object, $decryptor);
+        foreach ($read as $objectNumber => [$object, $isDirect]) {
+            if ($decryptor !== null && $isDirect && $objectNumber !== $encryptObjectNumber) {
+                $object = $this->decryptObject($object, $decryptor, $resolve);
             }
 
             if (! $this->isStructuralObject($object)) {
-                $objects[$objectNumber] = $decryptor === null ? self::withoutIdentityCryptFilter($object) : $object;
+                $objects[$objectNumber] = $decryptor === null ? self::withoutIdentityCryptFilter($object, $resolve) : $object;
             }
         }
 
@@ -336,7 +346,10 @@ final class PdfObjectGraphReader
      * left as is: the /Contents of signature dictionaries, cross-reference streams and, when
      * /EncryptMetadata is false, metadata streams (§7.6.2).
      */
-    private function decryptObject(PdfIndirectObject $object, OpenedStandardSecurityHandler $decryptor): PdfIndirectObject
+    /**
+     * @param  \Closure(int): ?PdfNode  $resolve  value of an indirect object of the document
+     */
+    private function decryptObject(PdfIndirectObject $object, OpenedStandardSecurityHandler $decryptor, \Closure $resolve): PdfIndirectObject
     {
         // Cross-reference streams, including the strings of their dictionary (/ID), are never encrypted.
         if ($object->value instanceof PdfDictionaryNode && $object->value->rawToken('Type') === '/XRef') {
@@ -350,7 +363,7 @@ final class PdfObjectGraphReader
 
         $stream = $object->stream;
         if ($stream !== null && $value instanceof PdfDictionaryNode) {
-            $crypt = self::cryptFilter($value, $object->objectNumber);
+            $crypt = self::cryptFilter($value, $object->objectNumber, $resolve);
             if ($crypt === null) {
                 $clear = $value->rawToken('Type') === '/Metadata' && ! $decryptor->encryptMetadata;
                 $stream = $clear ? $stream : $decrypt($stream);
@@ -370,9 +383,12 @@ final class PdfObjectGraphReader
      * A clear document can only carry the /Identity crypt filter (§7.4.10), which leaves the data as is.
      * It is dropped so that the document's own encryption applies to the stream once it is protected.
      */
-    private static function withoutIdentityCryptFilter(PdfIndirectObject $object): PdfIndirectObject
+    /**
+     * @param  \Closure(int): ?PdfNode  $resolve  value of an indirect object of the document
+     */
+    private static function withoutIdentityCryptFilter(PdfIndirectObject $object, \Closure $resolve): PdfIndirectObject
     {
-        $crypt = $object->stream !== null && $object->value instanceof PdfDictionaryNode ? self::cryptFilter($object->value, $object->objectNumber) : null;
+        $crypt = $object->stream !== null && $object->value instanceof PdfDictionaryNode ? self::cryptFilter($object->value, $object->objectNumber, $resolve) : null;
         if ($crypt === null) {
             return $object;
         }
@@ -388,9 +404,10 @@ final class PdfObjectGraphReader
      * without it, so the filter is not applied again: its /Name in the matching /DecodeParms, /Identity
      * when absent. The /Crypt filter has to come first, before any decoding filter.
      *
+     * @param  \Closure(int): ?PdfNode  $resolve  value of an indirect object of the document
      * @return array{0: string, 1: PdfDictionaryNode}|null null when the stream has no /Crypt filter
      */
-    private static function cryptFilter(PdfDictionaryNode $dictionary, int $objectNumber): ?array
+    private static function cryptFilter(PdfDictionaryNode $dictionary, int $objectNumber, \Closure $resolve): ?array
     {
         $filter = $dictionary->get('Filter');
         $filters = $filter instanceof PdfArrayNode ? $filter->items : ($filter === null ? [] : [$filter]);
@@ -412,6 +429,11 @@ final class PdfObjectGraphReader
         $parameter = $filter instanceof PdfArrayNode
             ? ($parameters instanceof PdfArrayNode ? ($parameters->items[0] ?? null) : $parameters)
             : $parameters;
+        // The parameters may be stored in another object (an indirect reference, §7.3.10).
+        $reference = $parameter instanceof PdfRawNode ? self::referencedObjectNumber($parameter->token) : null;
+        if ($reference !== null) {
+            $parameter = $resolve($reference) ?? new PdfRawNode('null');
+        }
         if ($parameter instanceof PdfRawNode && $parameter->token === 'null') {
             $parameter = null;
         }

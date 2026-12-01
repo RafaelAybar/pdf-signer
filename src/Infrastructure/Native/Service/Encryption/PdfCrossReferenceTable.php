@@ -12,7 +12,8 @@ final class PdfCrossReferenceTable
     /**
      * The table of a file written in a single revision: one subsection from object 0 up to the highest
      * object number, with a free entry for every absent number, as ISO 32000-2 §7.5.4 requires of a
-     * file that was never incrementally updated.
+     * file that was never incrementally updated. Absent numbers are not linked into the free list, so
+     * they carry generation 65535 (never reused).
      *
      * @param  array<int, array{0:int,1:int}>  $offsets  object number => [byte offset, generation]
      */
@@ -23,7 +24,7 @@ final class PdfCrossReferenceTable
         for ($number = 1; $number < $size; $number++) {
             $lines[] = isset($offsets[$number])
                 ? sprintf('%010d %05d n', $offsets[$number][0], $offsets[$number][1])
-                : '0000000000 00000 f';
+                : '0000000000 65535 f';
         }
 
         return "xref\n0 ".$size."\n".implode("\r\n", $lines)."\r\n";

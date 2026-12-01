@@ -163,12 +163,53 @@ final class PdfObjectGraphReaderTest extends TestCase
         yield 'a crypt filter after a decoding filter' => [
             '/Filter [/FlateDecode /Crypt]', 'Stream object 4 applies the /Crypt filter after another filter.',
         ];
-        yield 'indirect crypt filter parameters' => [
-            '/Filter /Crypt /DecodeParms 9 0 R', 'Unsupported /DecodeParms of the /Crypt filter of stream object 4.',
-        ];
         yield 'a crypt filter name that is not a name' => [
             '/Filter /Crypt /DecodeParms << /Name 1 >>', 'Invalid crypt filter /Name in stream object 4.',
         ];
+    }
+
+    #[DataProvider('handlers')]
+    public function test_indirect_crypt_filter_parameters_are_resolved(StandardSecurityHandlerInterface $handler): void
+    {
+        // Object 9 comes after the stream in the cross-reference table.
+        $document = EncryptedPdfDocument::open(ProtectionPdfFixtures::encrypted($handler, self::PAGES + [
+            4 => ['<< /Length %LENGTH% /Filter /Crypt /DecodeParms 9 0 R >>', "q\nQ\n", false],
+            9 => '<< /Type /CryptFilterDecodeParms /Name /Identity >>',
+        ]));
+        self::assertNotNull($document);
+
+        $stream = (new PdfObjectGraphReader)->read($document->plainMirror())->objects[4];
+        self::assertSame("q\nQ\n", $stream->stream);
+        self::assertFalse(self::dictionary($stream)->has('Filter'));
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string}>
+     */
+    public static function indirectCryptFilterParameters(): iterable
+    {
+        yield 'a dictionary naming /Identity' => ['<< /Name /Identity >>', ''];
+        yield 'null' => ['null', ''];
+        yield 'a dictionary naming another filter' => ['<< /Name /StdCF >>', 'Unsupported per-stream crypt filter /StdCF in stream object 4.'];
+        yield 'not a dictionary' => ['42', 'Unsupported /DecodeParms of the /Crypt filter of stream object 4.'];
+    }
+
+    #[DataProvider('indirectCryptFilterParameters')]
+    public function test_indirect_crypt_filter_parameters_in_a_clear_document(string $parameters, string $error): void
+    {
+        $source = ProtectionPdfFixtures::build(self::PAGES + [
+            4 => "<< /Length 4 /Filter /Crypt /DecodeParms 9 0 R >>\nstream\nq\nQ\n\nendstream",
+            9 => $parameters,
+        ], '/Root 1 0 R');
+        if ($error !== '') {
+            $this->expectException(ProtectionProcessException::class);
+            $this->expectExceptionMessage($error);
+        }
+
+        $stream = (new PdfObjectGraphReader)->read($source)->objects[4];
+
+        self::assertFalse(self::dictionary($stream)->has('Filter'));
+        self::assertFalse(self::dictionary($stream)->has('DecodeParms'));
     }
 
     #[DataProvider('invalidCryptFilters')]

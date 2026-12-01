@@ -223,7 +223,7 @@ final class NativePdfProtectionApplierTest extends TestCase
         $protected = $this->protect($source, new ProtectionOptionsDto('owner'));
 
         self::assertStringNotContainsString('/Linearized', $protected);
-        self::assertStringContainsString("xref\n0 5\n0000000000 65535 f\r\n0000000000 00000 f\r\n", $protected);
+        self::assertStringContainsString("xref\n0 5\n0000000000 65535 f\r\n0000000000 65535 f\r\n", $protected);
     }
 
     public function test_uses_the_latest_revision_of_incrementally_updated_documents(): void
@@ -369,7 +369,7 @@ final class NativePdfProtectionApplierTest extends TestCase
         self::assertSame(1000002 * 20, strlen($table) - strlen("xref\n0 1000002\n"));
         self::assertSame(1, preg_match_all('/^\d+ \d+\n/m', $table));
         self::assertSame(1000002, preg_match_all('/\d{10} \d{5} [nf]\r\n/', $table));
-        self::assertStringContainsString("\r\n0000000000 00000 f\r\n", $table);
+        self::assertStringContainsString("\r\n0000000000 65535 f\r\n", $table);
         self::assertSame(4, substr_count($table, " n\r\n"));
         self::assertStringContainsString('/Size 1000002', $protected);
         self::assertStringContainsString('/Encrypt 1000001 0 R', $protected);
