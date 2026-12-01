@@ -110,7 +110,7 @@ final class StandardSecurityTestDecryptor
 
             $decrypt = fn (string $data): string => $this->decrypt($key, $data, $number, $object['generation']);
             $isSignature = $object['value'] instanceof PdfDictionaryNode
-                && ($object['value']->has('ByteRange') || in_array($object['value']->rawToken('Type'), ['/Sig', '/DocTimeStamp'], true));
+                && (($object['value']->has('ByteRange') && $object['value']->has('Filter')) || in_array($object['value']->rawToken('Type'), ['/Sig', '/DocTimeStamp'], true));
             $isClearMetadata = ! $decryptMetadata && $object['value'] instanceof PdfDictionaryNode
                 && $object['value']->rawToken('Type') === '/Metadata';
 

@@ -140,4 +140,17 @@ final class PdfSyntaxParserTest extends TestCase
 
         (new PdfSyntaxParser($source))->parseValue();
     }
+
+    public function test_limits_the_nesting_of_arrays_and_dictionaries(): void
+    {
+        $nested = (new PdfSyntaxParser(str_repeat('[', 128).str_repeat('<</A ', 128).'1'.str_repeat('>>', 128).str_repeat(']', 128)))->parseValue();
+        self::assertInstanceOf(PdfArrayNode::class, $nested);
+        // Siblings do not add up: depth is released when a container closes.
+        self::assertInstanceOf(PdfArrayNode::class, (new PdfSyntaxParser('['.str_repeat(str_repeat('[', 200).str_repeat(']', 200), 3).']'))->parseValue());
+
+        $this->expectException(ProtectionProcessException::class);
+        $this->expectExceptionMessage('PDF object nested deeper than 256 arrays or dictionaries.');
+
+        (new PdfSyntaxParser(str_repeat('[', 1000)))->parseValue();
+    }
 }

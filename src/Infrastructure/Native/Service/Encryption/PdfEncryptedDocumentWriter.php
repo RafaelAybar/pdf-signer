@@ -76,7 +76,13 @@ final class PdfEncryptedDocumentWriter
         $extensions = $catalog->value->get('Extensions');
 
         if ($extensions instanceof PdfDictionaryNode) {
-            if ($extensions->has('ADBE')) {
+            $existing = $extensions->get('ADBE');
+            if ($existing !== null && ! $existing instanceof PdfDictionaryNode) {
+                return $catalog;
+            }
+            // A level the document already declares is kept when it covers the encryption; a lower one is raised.
+            $existingLevel = $existing?->rawToken('ExtensionLevel');
+            if ($existingLevel !== null && ctype_digit($existingLevel) && (int) $existingLevel >= $level) {
                 return $catalog;
             }
             $extensions = (clone $extensions)->set('ADBE', $adobe);

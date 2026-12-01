@@ -197,7 +197,8 @@ final class NativePdfProtectionApplierTest extends TestCase
             2 => '<< /Type /Pages /Kids [] /Count 0 >>',
             3 => '<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 30] /Contents <DEADBEEF> /Name (Signer Name) >>',
             4 => '<< /Type /DocTimeStamp /Contents <CAFEBABE> >>',
-            5 => '<< /ByteRange [0 1 2 3] /Contents <0BADF00D> >>',
+            5 => '<< /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <0BADF00D> >>',
+            6 => '<< /ByteRange [0 1 2 3] /Contents <00C0FFEE> >>',
         ], '/Root 1 0 R');
 
         $protected = $this->protect($source, new ProtectionOptionsDto('owner', 'user'));
@@ -205,6 +206,8 @@ final class NativePdfProtectionApplierTest extends TestCase
         self::assertStringContainsString('/Contents <deadbeef>', $protected);
         self::assertStringContainsString('/Contents <cafebabe>', $protected);
         self::assertStringContainsString('/Contents <0badf00d>', $protected);
+        // A /ByteRange alone (no /Filter, no signature /Type) does not make a signature dictionary.
+        self::assertStringNotContainsString('/Contents <00c0ffee>', $protected);
         self::assertStringNotContainsString(bin2hex('Signer Name'), $protected);
         $this->assertSameDocument($source, (new StandardSecurityTestDecryptor($protected))->decryptedObjects('user'));
     }
@@ -293,7 +296,11 @@ final class NativePdfProtectionApplierTest extends TestCase
     {
         $catalogs = [
             '<< /Type /Catalog /Pages 2 0 R /Extensions << /XYZ << /BaseVersion /1.7 /ExtensionLevel 1 >> >> >>' => '/Extensions <</XYZ <</BaseVersion /1.7 /ExtensionLevel 1>> /ADBE <</BaseVersion /1.7 /ExtensionLevel 8>>>>',
-            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >> >>' => '/Extensions <</ADBE <</BaseVersion /1.7 /ExtensionLevel 3>>>>',
+            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >> >>' => '/Extensions <</ADBE <</BaseVersion /1.7 /ExtensionLevel 8>>>>',
+            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 11 >> >> >>' => '/Extensions <</ADBE <</BaseVersion /1.7 /ExtensionLevel 11>>>>',
+            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ISO [<< /BaseVersion /2.0 /ExtensionLevel 32001 >>] /ADBE << /BaseVersion /1.7 /ExtensionLevel 3 >> >> >>' => '/Extensions <</ISO [<</BaseVersion /2.0 /ExtensionLevel 32001>>] /ADBE <</BaseVersion /1.7 /ExtensionLevel 8>>>>',
+            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ISO [<< /BaseVersion /2.0 /ExtensionLevel 32001 >>] >> >>' => '/Extensions <</ISO [<</BaseVersion /2.0 /ExtensionLevel 32001>>] /ADBE <</BaseVersion /1.7 /ExtensionLevel 8>>>>',
+            '<< /Type /Catalog /Pages 2 0 R /Extensions << /ADBE 3 0 R >> >>' => '/Extensions <</ADBE 3 0 R>>',
             '<< /Type /Catalog /Pages 2 0 R /Extensions 3 0 R >>' => '/Extensions 3 0 R',
         ];
 
@@ -369,6 +376,21 @@ final class NativePdfProtectionApplierTest extends TestCase
         $mirror = $document->plainMirror();
         self::assertLessThan(4096, strlen($mirror));
         self::assertSame([1, 2, 1000000, 1000001], array_keys((new PdfObjectGraphReader)->read($mirror)->objects));
+    }
+
+    public function test_treats_a_null_encrypt_entry_as_absent(): void
+    {
+        $source = ProtectionPdfFixtures::build([
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [] /Count 0 /Note (clear) >>',
+        ], '/Root 1 0 R /Encrypt null');
+
+        self::assertNull(EncryptedPdfDocument::open($source));
+
+        $protected = $this->protect($source, new ProtectionOptionsDto('owner', 'user'));
+        $decryptor = new StandardSecurityTestDecryptor($protected);
+        self::assertSame(6, $decryptor->revision());
+        $this->assertSameDocument($source, $decryptor->decryptedObjects('user'));
     }
 
     public function test_rejects_documents_that_are_already_encrypted(): void

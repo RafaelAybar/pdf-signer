@@ -295,7 +295,7 @@ final class EncryptedPdfDocument
         $found = [];
         foreach ($objects as $object) {
             $contents = $object->value instanceof PdfDictionaryNode ? $object->value->get('Contents') : null;
-            if ($object->value instanceof PdfDictionaryNode && $object->value->has('ByteRange')
+            if ($object->value instanceof PdfDictionaryNode && PdfObjectSerializer::isSignatureDictionary($object->value)
                 && $contents instanceof PdfStringNode && $contents->bytes !== '' && trim($contents->bytes, "\0") === '') {
                 $found[] = $object->objectNumber;
             }

@@ -32,9 +32,14 @@ final class PdfObjectSerializer
         return $header.self::serializeObjectValue($dictionary, $encryptor)."\nstream\n".$stream."\nendstream\nendobj\n";
     }
 
+    /**
+     * A signature or document timestamp dictionary: typed as such, or (as /Type is optional) carrying both
+     * the /Filter and the /ByteRange of a signature. Other dictionaries with a /Contents are encrypted as usual.
+     */
     public static function isSignatureDictionary(PdfDictionaryNode $dictionary): bool
     {
-        return in_array($dictionary->rawToken('Type'), ['/Sig', '/DocTimeStamp'], true) || $dictionary->has('ByteRange');
+        return in_array($dictionary->rawToken('Type'), ['/Sig', '/DocTimeStamp'], true)
+            || ($dictionary->has('ByteRange') && $dictionary->has('Filter'));
     }
 
     /**

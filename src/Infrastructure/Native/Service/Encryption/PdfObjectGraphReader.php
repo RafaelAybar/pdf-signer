@@ -38,7 +38,7 @@ final class PdfObjectGraphReader
         }
 
         $encryptObjectNumber = null;
-        if ($trailer->has('Encrypt')) {
+        if (self::encryptEntry($trailer) !== null) {
             if ($decryptor === null) {
                 throw new ProtectionProcessException('PDF document is already encrypted.');
             }
@@ -86,7 +86,7 @@ final class PdfObjectGraphReader
             throw new ProtectionProcessException('PDF trailer is not a dictionary.');
         }
 
-        $encrypt = $trailer->get('Encrypt');
+        $encrypt = self::encryptEntry($trailer);
         if ($encrypt === null) {
             return ['trailer' => $trailer, 'encrypt' => null, 'encryptObjectNumber' => null];
         }
@@ -373,6 +373,16 @@ final class PdfObjectGraphReader
             static fn (array $entry): array => [$entry[0], $map($entry[0], $entry[1])],
             $dictionary->entries(),
         ));
+    }
+
+    /**
+     * The trailer /Encrypt value; a null object is the same as an absent entry (§7.3.9).
+     */
+    private static function encryptEntry(PdfDictionaryNode $trailer): ?PdfNode
+    {
+        $encrypt = $trailer->get('Encrypt');
+
+        return $encrypt instanceof PdfRawNode && $encrypt->token === 'null' ? null : $encrypt;
     }
 
     private static function referencedObjectNumber(?string $reference): ?int

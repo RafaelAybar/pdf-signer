@@ -20,7 +20,12 @@ final class PdfSyntaxParser
 
     private const OCTAL_DIGITS = '01234567';
 
+    /** Arrays and dictionaries nested deeper than this are rejected instead of exhausting the stack. */
+    private const MAX_NESTING = 256;
+
     private readonly int $length;
+
+    private int $depth = 0;
 
     public function __construct(private readonly string $data, private int $position = 0)
     {
@@ -125,6 +130,7 @@ final class PdfSyntaxParser
 
     private function parseDictionary(): PdfDictionaryNode
     {
+        $this->enterContainer();
         $this->position += 2;
         $entries = [];
 
@@ -137,6 +143,7 @@ final class PdfSyntaxParser
 
             if (substr($this->data, $this->position, 2) === '>>') {
                 $this->position += 2;
+                $this->depth--;
 
                 return new PdfDictionaryNode($entries);
             }
@@ -152,6 +159,7 @@ final class PdfSyntaxParser
 
     private function parseArray(): PdfArrayNode
     {
+        $this->enterContainer();
         $this->position++;
         $items = [];
 
@@ -164,11 +172,19 @@ final class PdfSyntaxParser
 
             if ($this->data[$this->position] === ']') {
                 $this->position++;
+                $this->depth--;
 
                 return new PdfArrayNode($items);
             }
 
             $items[] = $this->parseValue();
+        }
+    }
+
+    private function enterContainer(): void
+    {
+        if (++$this->depth > self::MAX_NESTING) {
+            throw new ProtectionProcessException(sprintf('PDF object nested deeper than %d arrays or dictionaries.', self::MAX_NESTING));
         }
     }
 
