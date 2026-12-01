@@ -27,15 +27,21 @@ final class StrictDerReader
     }
 
     /**
-     * Reads the consecutive elements that must fill all of $contents (a constructed value).
+     * Reads the consecutive elements that must fill all of $contents (a constructed value). With
+     * $max, reading stops with an error as soon as one more element is found, so a hostile value
+     * made of many tiny elements cannot be expanded into a large array.
      *
      * @return list<array{0:int,1:string,2:string}> tag, value and the element's full encoding
      */
-    public static function children(string $contents): array
+    public static function children(string $contents, ?int $max = null): array
     {
         $children = [];
         $offset = 0;
         while ($offset < strlen($contents)) {
+            if ($max !== null && count($children) >= $max) {
+                throw new \UnexpectedValueException(sprintf('DER value has more than %d elements.', $max));
+            }
+
             [$tag, $value, $next] = self::read($contents, $offset);
             $children[] = [$tag, $value, substr($contents, $offset, $next - $offset)];
             $offset = $next;

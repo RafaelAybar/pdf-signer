@@ -32,6 +32,22 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
         5 => 'revocationNotification',
     ];
 
+    /**
+     * Order of the optional TSTInfo fields after genTime: accuracy, ordering, nonce, tsa [0], extensions [1].
+     */
+    private const TST_INFO_OPTIONAL_ORDER = [0x30 => 0, 0x01 => 1, 0x02 => 2, 0xA0 => 3, 0xA1 => 4];
+
+    /**
+     * PKIFailureInfo has 26 named bits: a DER BIT STRING for it is at most the unused-bits byte
+     * followed by four bytes.
+     */
+    private const PKI_FAILURE_INFO_MAX_LENGTH = 5;
+
+    /**
+     * Upper bound on the strings read from a PKIFreeText.
+     */
+    private const PKI_FREE_TEXT_MAX_STRINGS = 64;
+
     private const PKI_FAILURE_INFO = [
         0 => 'badAlg',
         2 => 'badRequest',
@@ -313,7 +329,7 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
     {
         return array_map(
             fn (array $text): string => $this->value($text, 0x0C, 'PKIFreeText'),
-            StrictDerReader::children($sequence),
+            StrictDerReader::children($sequence, self::PKI_FREE_TEXT_MAX_STRINGS),
         );
     }
 
@@ -322,6 +338,10 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
      */
     private function failureInfo(string $bitString): array
     {
+        if (strlen($bitString) > self::PKI_FAILURE_INFO_MAX_LENGTH) {
+            throw new \UnexpectedValueException('PKIFailureInfo is malformed.');
+        }
+
         $failures = [];
         $bits = substr($bitString, 1);
         for ($bit = 0; $bit < 8 * strlen($bits); $bit++) {
@@ -348,6 +368,7 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
         // SignedData ::= SEQUENCE { version, digestAlgorithms, encapContentInfo, certificates [0] OPTIONAL,
         // crls [1] OPTIONAL, signerInfos }
         $signedData = $this->children($this->value($explicit[0], 0x30, 'SignedData'), 4, 6, 'SignedData');
+        $this->assertSignedDataLayout($signedData);
 
         $encapContentInfo = $this->children($this->value($signedData[2], 0x30, 'EncapsulatedContentInfo'), 2, 2, 'EncapsulatedContentInfo');
         if ($this->value($encapContentInfo[0], 0x06, 'eContentType') !== $this->oidContents(self::OID_TST_INFO)) {
@@ -360,12 +381,38 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
     }
 
     /**
+     * Checks the tags of SignedData: version INTEGER, digestAlgorithms SET, then after
+     * encapContentInfo only certificates [0] and/or crls [1] in that order, and signerInfos SET last.
+     *
+     * @param  list<array{0:int,1:string,2:string}>  $signedData
+     */
+    private function assertSignedDataLayout(array $signedData): void
+    {
+        $signerInfos = array_pop($signedData);
+        if ($signedData[0][0] !== 0x02 || $signedData[1][0] !== 0x31 || $signerInfos === null || $signerInfos[0] !== 0x31) {
+            throw new \UnexpectedValueException('SignedData is malformed.');
+        }
+
+        $previous = 0x9F;
+        foreach (array_slice($signedData, 3) as [$tag]) {
+            if (($tag !== 0xA0 && $tag !== 0xA1) || $tag <= $previous) {
+                throw new \UnexpectedValueException('SignedData is malformed.');
+            }
+            $previous = $tag;
+        }
+    }
+
+    /**
      * TSTInfo ::= SEQUENCE { version, policy, messageImprint, serialNumber, genTime,
      * accuracy OPTIONAL, ordering DEFAULT FALSE, nonce OPTIONAL, tsa [0] OPTIONAL, extensions [1] OPTIONAL }.
      */
     private function assertTstInfoMatchesRequest(string $tstInfoDer, string $hashOid, string $digest, string $nonce): void
     {
         $tstInfo = $this->children($this->exact($tstInfoDer, 0x30, 'TSTInfo'), 5, 10, 'TSTInfo');
+        $this->value($tstInfo[0], 0x02, 'TSTInfo version');
+        $this->value($tstInfo[1], 0x06, 'TSTInfo policy');
+        $this->value($tstInfo[3], 0x02, 'TSTInfo serialNumber');
+        $this->value($tstInfo[4], 0x18, 'TSTInfo genTime');
 
         // MessageImprint ::= SEQUENCE { hashAlgorithm AlgorithmIdentifier, hashedMessage OCTET STRING }
         $messageImprint = $this->children($this->value($tstInfo[2], 0x30, 'TSTInfo messageImprint'), 2, 2, 'TSTInfo messageImprint');
@@ -376,17 +423,27 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
             throw new SignProcessException('TSA response message imprint does not match the timestamp request.');
         }
 
+        // The optional fields must appear in their declared order, each at most once.
+        $position = -1;
+        $echoedNonce = null;
         foreach (array_slice($tstInfo, 5) as [$tag, $value]) {
+            $rank = self::TST_INFO_OPTIONAL_ORDER[$tag] ?? null;
+            if ($rank === null || $rank <= $position) {
+                throw new \UnexpectedValueException('TSTInfo is malformed.');
+            }
+            $position = $rank;
             if ($tag === 0x02) {
-                if ($value !== $nonce) {
-                    throw new SignProcessException('TSA response nonce does not match the timestamp request.');
-                }
-
-                return;
+                $echoedNonce = $value;
             }
         }
 
-        throw new SignProcessException('TSA response does not echo the timestamp request nonce.');
+        if ($echoedNonce === null) {
+            throw new SignProcessException('TSA response does not echo the timestamp request nonce.');
+        }
+
+        if ($echoedNonce !== $nonce) {
+            throw new SignProcessException('TSA response nonce does not match the timestamp request.');
+        }
     }
 
     /**
@@ -404,8 +461,8 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
      */
     private function children(string $contents, int $min, int $max, string $what): array
     {
-        $children = StrictDerReader::children($contents);
-        if (count($children) < $min || count($children) > $max) {
+        $children = StrictDerReader::children($contents, $max);
+        if (count($children) < $min) {
             throw new \UnexpectedValueException($what.' is malformed.');
         }
 
