@@ -493,7 +493,7 @@ A revisão da assinatura de um PDF protegido é cifrada com a chave do documento
 
 ```php
 $segundaAssinatura = Signer::signer()
- ->withPdfContent(file_get_contents('/tmp/saida-protegida-assinada.pdf'))
+ ->withPdfContent(file_get_contents('/tmp/output-protected-signed.pdf'))
  ->withPdfPassword('senha-de-usuario-ou-de-dono') // dispensável quando o PDF não tem senha de usuário
  ->withCertificatePath('/tmp/outro-certificado.pfx', 'senha-secreta')
  ->sign();
