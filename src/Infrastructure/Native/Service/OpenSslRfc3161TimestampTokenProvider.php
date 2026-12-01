@@ -389,7 +389,7 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
     private function assertSignedDataLayout(array $signedData): void
     {
         $signerInfos = array_pop($signedData);
-        if ($signedData[0][0] !== 0x02 || $signedData[1][0] !== 0x31 || $signerInfos === null || $signerInfos[0] !== 0x31) {
+        if ($signedData[0][0] !== 0x02 || ! StrictDerReader::isInteger($signedData[0][1]) || $signedData[1][0] !== 0x31 || $signerInfos === null || $signerInfos[0] !== 0x31) {
             throw new \UnexpectedValueException('SignedData is malformed.');
         }
 

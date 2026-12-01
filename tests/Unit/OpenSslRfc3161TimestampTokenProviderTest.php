@@ -277,6 +277,14 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
             Der::sequence($granted.Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.2').Der::contextSpecific(0, Der::sequence(Der::null().Der::set('').Der::sequence($tstInfoOid).Der::set(''))))),
             'SignedData is malformed.',
         ];
+        yield 'SignedData version with empty contents' => [
+            Der::sequence($granted.Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.2').Der::contextSpecific(0, Der::sequence("\x02\x00".Der::set('').Der::sequence($tstInfoOid).Der::set(''))))),
+            'SignedData is malformed.',
+        ];
+        yield 'SignedData version with a redundant leading octet' => [
+            Der::sequence($granted.Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.2').Der::contextSpecific(0, Der::sequence("\x02\x02\x00\x03".Der::set('').Der::sequence($tstInfoOid).Der::set(''))))),
+            'SignedData is malformed.',
+        ];
         yield 'SignedData digestAlgorithms not a SET' => [
             Der::sequence($granted.Der::sequence(Der::objectIdentifier('1.2.840.113549.1.7.2').Der::contextSpecific(0, Der::sequence("\x02\x01\x03".Der::sequence('').Der::sequence($tstInfoOid).Der::set(''))))),
             'SignedData is malformed.',
