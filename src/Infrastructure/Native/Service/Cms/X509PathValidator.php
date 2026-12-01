@@ -61,8 +61,12 @@ final readonly class X509PathValidator
         if ($problem !== null) {
             return self::describe($problem, 0, $leaf);
         }
+        // A signer certificate pinned in the trust store. The trust store copy must itself be valid at
+        // the reference time: matching is by subject and key, so an expired pinned copy must not vouch
+        // for a newly issued certificate with the same key. Other anchors (such as a valid renewal) are
+        // still tried, and otherwise the issuer search below decides.
         foreach ($trusted as $anchor) {
-            if ($anchor->hasSameIdentityAs($leaf)) {
+            if ($anchor->hasSameIdentityAs($leaf) && $this->certificateProblem($anchor, $time) === null) {
                 return null;
             }
         }

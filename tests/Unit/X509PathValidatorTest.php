@@ -106,6 +106,11 @@ final class X509PathValidatorTest extends TestCase
         self::issue('int-renewed', 'Renewed Intermediate', 'root', 'v3_ca', '20160101000000Z', '20450101000000Z', reuseKey: 'int-old');
         self::issue('leaf-renewed', 'Leaf Under Renewed', 'int-renewed', 'v3_leaf', ...$long);
 
+        // A signer certificate pinned in the trust store that has expired, and a new certificate for the
+        // same subject and key issued by a CA that is not trusted.
+        self::issue('pinned-old', 'Pinned Signer', 'root', 'v3_leaf', '20150101000000Z', '20160101000000Z');
+        self::issue('pinned-new', 'Pinned Signer', 'int-rsa', 'v3_leaf', ...$long, reuseKey: 'pinned-old');
+
         foreach (glob(self::$dir.'/*.crt') ?: [] as $file) {
             $der = X509PathValidator::certificatesFromBundle((string) file_get_contents($file));
             self::$certs[basename($file, '.crt')] = $der[0];
@@ -148,6 +153,7 @@ final class X509PathValidatorTest extends TestCase
             'expired intermediate first, then its renewal' => ['leaf-renewed', ['int-old', 'int-renewed'], ['root']],
             'renewed intermediate first, then the expired one' => ['leaf-renewed', ['int-renewed', 'int-old'], ['root']],
             'expired intermediate in the trust store, renewal in the CMS' => ['leaf-renewed', ['int-renewed'], ['int-old', 'root']],
+            'pinned signer: expired copy first, valid copy second' => ['pinned-new', [], ['pinned-old', 'pinned-new']],
         ];
     }
 
@@ -169,6 +175,7 @@ final class X509PathValidatorTest extends TestCase
             'embedded root without intermediate' => ['leaf', ['root'], ['root'], 'unable to get local issuer certificate (depth 0: /CN=Path Leaf)'],
             'anchor outside the trust store, root not embedded' => ['leaf', ['int'], ['unrelated'], 'unable to get local issuer certificate (depth 1: /CN=Path Intermediate)'],
             'anchor outside the trust store, root embedded' => ['leaf', ['int', 'root'], ['unrelated'], 'self-signed certificate in certificate chain (depth 2: /CN=Path Root)'],
+            'expired pinned copy does not vouch for a new certificate with the same key' => ['pinned-new', [], ['pinned-old'], 'unable to get local issuer certificate (depth 0: /CN=Pinned Signer)'],
             'untrusted self-signed leaf' => ['self-signed-leaf', [], ['root'], 'self-signed certificate (depth 0: /CN=Self Signed Leaf)'],
             'leaf expired today' => ['leaf-2020', ['int'], ['root'], 'certificate has expired (depth 0: /CN=Path Leaf 2020)'],
             'leaf not yet valid' => ['leaf-2040', ['int'], ['root'], 'certificate is not yet valid (depth 0: /CN=Path Leaf 2040)'],
