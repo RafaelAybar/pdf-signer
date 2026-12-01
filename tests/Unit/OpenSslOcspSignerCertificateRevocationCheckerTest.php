@@ -251,6 +251,43 @@ final class OpenSslOcspSignerCertificateRevocationCheckerTest extends TestCase
         );
     }
 
+    public function test_reaches_the_self_signed_root_when_a_cross_certificate_comes_first(): void
+    {
+        // [I, Bcross, Bself]: Bcross shares Bself's name and key but was issued by a root that is
+        // not in the chain, so following it alone never reaches a trust anchor.
+        $http = $this->responder(fn (string $request): string => self::$pki->respond(
+            $request,
+            'revoked',
+            signer: 'bridgedCa',
+            issuer: 'bridgedCa',
+            certificate: 'bridgedLeaf',
+        ));
+
+        $this->expectException(SignProcessException::class);
+        $this->expectExceptionMessage('"Bridged Signer" is revoked');
+        $this->checker($http)->assertNotRevoked(
+            self::$pki->pem('bridgedLeaf'),
+            [self::$pki->pem('bridgedCa'), self::$pki->pem('bridgeCross'), self::$pki->pem('bridgeSelf')],
+        );
+    }
+
+    public function test_issuer_search_stops_when_its_signature_budget_is_spent(): void
+    {
+        $checker = $this->checker($this->responder(fn (string $request): string => self::$pki->respond($request)));
+        $method = new \ReflectionMethod($checker, 'findIssuers');
+        $leaf = openssl_x509_parse(self::$pki->pem('leaf'));
+        // rogueCa has the issuer's name but not its key: it spends one signature check.
+        $chain = [self::$pki->pem('rogueCa'), self::$pki->pem('root'), self::$pki->pem('ca')];
+
+        $budget = 1;
+        self::assertSame([], $method->invokeArgs($checker, [self::$pki->pem('leaf'), $leaf, $chain, &$budget]));
+        self::assertSame(0, $budget);
+
+        $budget = 2;
+        self::assertSame([self::$pki->pem('ca')], $method->invokeArgs($checker, [self::$pki->pem('leaf'), $leaf, $chain, &$budget]));
+        self::assertSame(0, $budget);
+    }
+
     public function test_skips_the_check_without_url_issuer_trust_anchor_or_certificate(): void
     {
         $http = $this->responder(fn (string $request): string => self::$pki->respond($request, 'revoked'));
