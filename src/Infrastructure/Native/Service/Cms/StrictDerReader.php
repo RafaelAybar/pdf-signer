@@ -51,6 +51,25 @@ final class StrictDerReader
     }
 
     /**
+     * Whether $contents is a valid DER INTEGER value (X.690 §8.3.2): at least one octet, and no
+     * redundant leading octet (0x00 before an octet below 0x80, or 0xFF before one of 0x80 or more).
+     */
+    public static function isInteger(string $contents): bool
+    {
+        if ($contents === '') {
+            return false;
+        }
+        if (strlen($contents) === 1) {
+            return true;
+        }
+
+        $first = ord($contents[0]);
+        $second = ord($contents[1]);
+
+        return ! (($first === 0x00 && $second < 0x80) || ($first === 0xFF && $second >= 0x80));
+    }
+
+    /**
      * @return array{0:int,1:string,2:int} tag, value, offset after the element
      */
     public static function read(string $der, int $offset = 0): array

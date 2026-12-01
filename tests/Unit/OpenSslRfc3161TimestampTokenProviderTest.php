@@ -320,10 +320,30 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
 
     public function test_request_token_hex_accepts_a_tst_info_with_every_optional_field(): void
     {
+        // accuracy, ordering TRUE, nonce, tsa [0] GeneralName and extensions [1] with one Extension.
         $hex = $this->requestWithTstInfo(static fn (string $imprint, string $nonce): string => self::tstInfo(
             $imprint,
-            Der::sequence("\x02\x01\x01")."\x01\x01\xFF".$nonce.Der::contextSpecific(0, Der::sequence('')).Der::contextSpecific(1, Der::sequence('')),
+            Der::sequence("\x02\x01\x01")."\x01\x01\xFF".$nonce.self::tsaName().self::extensions(),
         ));
+
+        self::assertMatchesRegularExpression('/^[0-9A-F]+$/', $hex);
+    }
+
+    /**
+     * @return iterable<string, array{0:string}>
+     */
+    public static function validSerialNumbers(): iterable
+    {
+        yield 'zero' => ["\x02\x01\x00"];
+        yield 'leading zero before a high octet' => ["\x02\x02\x00\x80"];
+        yield 'negative' => ["\x02\x02\xFF\x7F"];
+        yield '20 octets' => [Der::tlv(0x02, "\x7F".str_repeat("\xA5", 19))];
+    }
+
+    #[DataProvider('validSerialNumbers')]
+    public function test_request_token_hex_accepts_a_der_serial_number(string $serialNumber): void
+    {
+        $hex = $this->requestWithTstInfo(static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, $nonce, $serialNumber));
 
         self::assertMatchesRegularExpression('/^[0-9A-F]+$/', $hex);
     }
@@ -347,6 +367,26 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
             static fn (string $imprint, string $nonce): string => Der::sequence("\x02\x01\x01".Der::objectIdentifier('1.2.3.4.1').$imprint.Der::null().self::genTime().$nonce),
             $prefix.'TSTInfo serialNumber is malformed.',
         ];
+        yield 'empty serialNumber' => [
+            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, $nonce, "\x02\x00"),
+            $prefix.'TSTInfo serialNumber is malformed.',
+        ];
+        yield 'serialNumber with a redundant leading zero' => [
+            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, $nonce, "\x02\x02\x00\x01"),
+            $prefix.'TSTInfo serialNumber is malformed.',
+        ];
+        yield 'serialNumber with a redundant leading 0xFF' => [
+            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, $nonce, "\x02\x02\xFF\x80"),
+            $prefix.'TSTInfo serialNumber is malformed.',
+        ];
+        yield 'empty version' => [
+            static fn (string $imprint, string $nonce): string => Der::sequence("\x02\x00".Der::objectIdentifier('1.2.3.4.1').$imprint."\x02\x01\x01".self::genTime().$nonce),
+            $prefix.'TSTInfo version is malformed.',
+        ];
+        yield 'version with a redundant leading zero' => [
+            static fn (string $imprint, string $nonce): string => Der::sequence("\x02\x02\x00\x01".Der::objectIdentifier('1.2.3.4.1').$imprint."\x02\x01\x01".self::genTime().$nonce),
+            $prefix.'TSTInfo version is malformed.',
+        ];
         yield 'genTime replaced by NULL' => [
             static fn (string $imprint, string $nonce): string => Der::sequence("\x02\x01\x01".Der::objectIdentifier('1.2.3.4.1').$imprint."\x02\x01\x01".Der::null().$nonce),
             $prefix.'TSTInfo genTime is malformed.',
@@ -356,7 +396,7 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
             $prefix.'TSTInfo is malformed.',
         ];
         yield 'nonce after tsa [0]' => [
-            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, Der::contextSpecific(0, Der::sequence('')).$nonce),
+            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, self::tsaName().$nonce),
             $prefix.'TSTInfo is malformed.',
         ];
         yield 'unknown optional field' => [
@@ -364,7 +404,7 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
             $prefix.'TSTInfo is malformed.',
         ];
         yield 'nonce missing among other optional fields' => [
-            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, "\x01\x01\xFF".Der::contextSpecific(0, Der::sequence(''))),
+            static fn (string $imprint, string $nonce): string => self::tstInfo($imprint, "\x01\x01\xFF".self::tsaName()),
             'TSA response does not echo the timestamp request nonce.',
         ];
         yield 'nonce mismatch' => [
@@ -576,9 +616,28 @@ final class OpenSslRfc3161TimestampTokenProviderTest extends TestCase
     /**
      * A TSTInfo with valid mandatory fields followed by the given optional fields.
      */
-    private static function tstInfo(string $imprint, string $optional): string
+    private static function tstInfo(string $imprint, string $optional, string $serialNumber = "\x02\x01\x01"): string
     {
-        return Der::sequence("\x02\x01\x01".Der::objectIdentifier('1.2.3.4.1').$imprint."\x02\x01\x01".self::genTime().$optional);
+        return Der::sequence("\x02\x01\x01".Der::objectIdentifier('1.2.3.4.1').$imprint.$serialNumber.self::genTime().$optional);
+    }
+
+    /**
+     * tsa [0] GeneralName: a CHOICE, so the tag is explicit around directoryName [4] Name, itself
+     * explicit around the Name SEQUENCE (CN=TSA Test).
+     */
+    private static function tsaName(): string
+    {
+        $name = Der::sequence(Der::set(Der::sequence(Der::objectIdentifier('2.5.4.3').Der::tlv(0x0C, 'TSA Test'))));
+
+        return Der::contextSpecific(0, Der::contextSpecific(4, $name));
+    }
+
+    /**
+     * extensions [1] IMPLICIT Extensions with one Extension ::= SEQUENCE { extnID, extnValue }.
+     */
+    private static function extensions(): string
+    {
+        return Der::contextSpecific(1, Der::sequence(Der::objectIdentifier('1.2.3.4.5').Der::octetString(Der::null())));
     }
 
     private static function genTime(): string

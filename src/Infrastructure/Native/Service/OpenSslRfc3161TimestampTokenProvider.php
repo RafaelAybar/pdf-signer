@@ -409,9 +409,9 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
     private function assertTstInfoMatchesRequest(string $tstInfoDer, string $hashOid, string $digest, string $nonce): void
     {
         $tstInfo = $this->children($this->exact($tstInfoDer, 0x30, 'TSTInfo'), 5, 10, 'TSTInfo');
-        $this->value($tstInfo[0], 0x02, 'TSTInfo version');
+        $this->integer($tstInfo[0], 'TSTInfo version');
         $this->value($tstInfo[1], 0x06, 'TSTInfo policy');
-        $this->value($tstInfo[3], 0x02, 'TSTInfo serialNumber');
+        $this->integer($tstInfo[3], 'TSTInfo serialNumber');
         $this->value($tstInfo[4], 0x18, 'TSTInfo genTime');
 
         // MessageImprint ::= SEQUENCE { hashAlgorithm AlgorithmIdentifier, hashedMessage OCTET STRING }
@@ -479,6 +479,21 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
         }
 
         return $element[1];
+    }
+
+    /**
+     * The value of an INTEGER element, which must be DER: non-empty and minimally encoded.
+     *
+     * @param  array{0:int,1:string,2?:string}  $element
+     */
+    private function integer(array $element, string $what): string
+    {
+        $value = $this->value($element, 0x02, $what);
+        if (! StrictDerReader::isInteger($value)) {
+            throw new \UnexpectedValueException($what.' is malformed.');
+        }
+
+        return $value;
     }
 
     private function oidContents(string $oid): string
