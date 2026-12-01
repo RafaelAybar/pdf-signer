@@ -113,11 +113,9 @@ final class ProtectionPdfFixtures
     }
 
     /**
-     * A catalog (1), a page (2) and the page tree numbered 1000000: a cross-reference table listing every
-     * number in between would take 20 MB. $padding adds a stream of that many bytes (qpdf only accepts
-     * object numbers up to about a third of the file size).
+     * A catalog (1), a page (2) and the page tree numbered 1000000, with every number in between absent.
      */
-    public static function sparseGraph(int $padding = 0): PdfObjectGraph
+    public static function sparseGraph(): PdfObjectGraph
     {
         $objects = [
             1 => new PdfIndirectObject(1, 0, new PdfDictionaryNode([
@@ -137,10 +135,6 @@ final class ProtectionPdfFixtures
                 ['Note', new PdfStringNode('far away')],
             ])),
         ];
-        if ($padding > 0) {
-            $objects[3] = new PdfIndirectObject(3, 0, new PdfDictionaryNode([['Length', new PdfRawNode('0')]]), str_repeat('%', $padding));
-        }
-
         return new PdfObjectGraph('1.7', new PdfDictionaryNode([['Root', new PdfRawNode('1 0 R')]]), $objects);
     }
 }

@@ -80,7 +80,7 @@ final class EncryptedPdfDocument
         }
 
         $xrefOffset = strlen($output);
-        $output .= PdfCrossReferenceTable::complete($offsets);
+        $output .= PdfCrossReferenceTable::sparseForClearMirror($offsets);
 
         $trailer = new PdfDictionaryNode([['Size', new PdfRawNode((string) $size)]]);
         foreach (['Root', 'Info', 'ID'] as $key) {

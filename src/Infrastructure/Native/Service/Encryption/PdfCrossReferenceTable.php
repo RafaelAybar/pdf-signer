@@ -5,18 +5,39 @@ declare(strict_types=1);
 namespace SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption;
 
 /**
- * Cross-reference table sections (ISO 32000-2 §7.5.4) listing only the objects that are present,
- * one subsection per run of consecutive object numbers. Absent numbers need no entry, so the
- * output size does not depend on how sparse the object numbers are.
+ * Cross-reference table sections (ISO 32000-2 §7.5.4).
  */
 final class PdfCrossReferenceTable
 {
     /**
-     * A complete table: the head of the free list (object 0) followed by the in-use objects.
+     * The table of a file written in a single revision: one subsection from object 0 up to the highest
+     * object number, with a free entry for every absent number, as ISO 32000-2 §7.5.4 requires of a
+     * file that was never incrementally updated.
      *
      * @param  array<int, array{0:int,1:int}>  $offsets  object number => [byte offset, generation]
      */
     public static function complete(array $offsets): string
+    {
+        $size = ($offsets === [] ? 0 : max(array_keys($offsets))) + 1;
+        $lines = ['0000000000 65535 f'];
+        for ($number = 1; $number < $size; $number++) {
+            $lines[] = isset($offsets[$number])
+                ? sprintf('%010d %05d n', $offsets[$number][0], $offsets[$number][1])
+                : '0000000000 00000 f';
+        }
+
+        return "xref\n0 ".$size."\n".implode("\r\n", $lines)."\r\n";
+    }
+
+    /**
+     * A complete table that lists only the head of the free list (object 0) and the in-use objects, one
+     * subsection per run of consecutive numbers, so its size does not depend on how sparse the object
+     * numbers are. Not conforming for a file written out: used only for the clear mirror of an encrypted
+     * document, an internal input that never leaves the process.
+     *
+     * @param  array<int, array{0:int,1:int}>  $offsets  object number => [byte offset, generation]
+     */
+    public static function sparseForClearMirror(array $offsets): string
     {
         return "xref\n0 1\n0000000000 65535 f\r\n".self::subsections($offsets);
     }

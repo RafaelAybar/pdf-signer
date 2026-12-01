@@ -223,7 +223,7 @@ final class NativePdfProtectionApplierTest extends TestCase
         $protected = $this->protect($source, new ProtectionOptionsDto('owner'));
 
         self::assertStringNotContainsString('/Linearized', $protected);
-        self::assertStringContainsString("xref\n0 1\n0000000000 65535 f\r\n2 3\n", $protected);
+        self::assertStringContainsString("xref\n0 5\n0000000000 65535 f\r\n0000000000 00000 f\r\n", $protected);
     }
 
     public function test_uses_the_latest_revision_of_incrementally_updated_documents(): void
@@ -353,7 +353,7 @@ final class NativePdfProtectionApplierTest extends TestCase
         $this->protect('plain text', new ProtectionOptionsDto('owner'));
     }
 
-    public function test_writes_only_the_objects_present_in_the_cross_reference_table(): void
+    public function test_writes_one_cross_reference_subsection_from_zero_with_free_entries_for_gaps(): void
     {
         $protected = (new PdfEncryptedDocumentWriter)->write(
             ProtectionPdfFixtures::sparseGraph(),
@@ -362,9 +362,15 @@ final class NativePdfProtectionApplierTest extends TestCase
             true,
         );
 
-        self::assertLessThan(4096, strlen($protected));
-        self::assertStringContainsString("xref\n0 1\n0000000000 65535 f\r\n1 2\n", $protected);
-        self::assertMatchesRegularExpression('/\n1000000 2\n\d{10} 00000 n\r\n\d{10} 00000 n\r\ntrailer/', $protected);
+        // ISO 32000-2 §7.5.4: a file never incrementally updated has a single subsection starting at 0.
+        $xrefOffset = (int) substr($protected, strrpos($protected, "startxref\n") + 10);
+        $table = substr($protected, $xrefOffset, strpos($protected, 'trailer', $xrefOffset) - $xrefOffset);
+        self::assertStringStartsWith("xref\n0 1000002\n0000000000 65535 f\r\n", $table);
+        self::assertSame(1000002 * 20, strlen($table) - strlen("xref\n0 1000002\n"));
+        self::assertSame(1, preg_match_all('/^\d+ \d+\n/m', $table));
+        self::assertSame(1000002, preg_match_all('/\d{10} \d{5} [nf]\r\n/', $table));
+        self::assertStringContainsString("\r\n0000000000 00000 f\r\n", $table);
+        self::assertSame(4, substr_count($table, " n\r\n"));
         self::assertStringContainsString('/Size 1000002', $protected);
         self::assertStringContainsString('/Encrypt 1000001 0 R', $protected);
 
@@ -373,6 +379,7 @@ final class NativePdfProtectionApplierTest extends TestCase
 
         $document = EncryptedPdfDocument::open($protected, 'user');
         self::assertNotNull($document);
+        // The clear mirror is internal input only and keeps a sparse table.
         $mirror = $document->plainMirror();
         self::assertLessThan(4096, strlen($mirror));
         self::assertSame([1, 2, 1000000, 1000001], array_keys((new PdfObjectGraphReader)->read($mirror)->objects));

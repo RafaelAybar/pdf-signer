@@ -202,19 +202,19 @@ final class NativePdfProtectionQpdfTest extends TestCase
         return $comparable;
     }
 
-    public function test_qpdf_accepts_a_cross_reference_table_with_sparse_object_numbers(): void
+    public function test_qpdf_accepts_the_single_cross_reference_subsection_of_sparse_object_numbers(): void
     {
         $protected = (new PdfEncryptedDocumentWriter)->write(
-            ProtectionPdfFixtures::sparseGraph(padding: 3_000_000),
+            ProtectionPdfFixtures::sparseGraph(),
             new Aes256StandardSecurityHandler('user', 'owner', -4, true),
             ['0123456789abcdef', '0123456789abcdef'],
             true,
         );
-        // A table with every number up to 1000001 would add 20 MB.
-        self::assertLessThan(3_010_000, strlen($protected));
+        self::assertStringContainsString("xref\n0 1000002\n", $protected);
 
         [$exitCode, $output] = $this->qpdf(['--check', '--password=user', $this->tempFile($protected)]);
         self::assertSame(0, $exitCode, $output);
+        self::assertStringNotContainsString('WARNING', $output);
     }
 
     /**
