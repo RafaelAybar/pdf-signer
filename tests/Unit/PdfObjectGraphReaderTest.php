@@ -83,10 +83,21 @@ final class PdfObjectGraphReaderTest extends TestCase
         yield 'AES-128' => [new Aes128StandardSecurityHandler('', 'owner', -4, true, ProtectionPdfFixtures::DOCUMENT_ID)];
     }
 
-    #[DataProvider('handlers')]
-    public function test_an_identity_crypt_filter_leaves_the_stream_in_clear(StandardSecurityHandlerInterface $handler): void
+    /**
+     * @return iterable<string, array{0: StandardSecurityHandlerInterface, 1: string}>
+     */
+    public static function identityCryptFilters(): iterable
     {
-        $content = self::mirror($handler, ['<< /Length %LENGTH% /Filter /Crypt /DecodeParms << /Name /Identity >> >>', "q\nQ\n", false]);
+        foreach (self::handlers() as $name => [$handler]) {
+            yield "{$name}, /Name /Identity" => [$handler, '/DecodeParms << /Name /Identity >>'];
+            yield "{$name}, /Name null" => [$handler, '/DecodeParms << /Name null >>'];
+        }
+    }
+
+    #[DataProvider('identityCryptFilters')]
+    public function test_an_identity_crypt_filter_leaves_the_stream_in_clear(StandardSecurityHandlerInterface $handler, string $parameters): void
+    {
+        $content = self::mirror($handler, ['<< /Length %LENGTH% /Filter /Crypt '.$parameters.' >>', "q\nQ\n", false]);
 
         self::assertStringNotContainsString('/Crypt', $content);
         $stream = (new PdfObjectGraphReader)->read($content)->objects[4];

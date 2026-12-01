@@ -418,7 +418,11 @@ final class PdfObjectGraphReader
         if ($parameter !== null && ! $parameter instanceof PdfDictionaryNode) {
             throw new ProtectionProcessException(sprintf('Unsupported /DecodeParms of the /Crypt filter of stream object %d.', $objectNumber));
         }
-        $name = $parameter?->get('Name') ?? new PdfRawNode('/Identity');
+        $name = $parameter?->get('Name');
+        if ($name === null || ($name instanceof PdfRawNode && $name->token === 'null')) {
+            // An absent or null /Name selects the default, /Identity (ISO 32000-1 §7.3.7, §7.4.10).
+            $name = new PdfRawNode('/Identity');
+        }
         if (! $name instanceof PdfRawNode || ! str_starts_with($name->token, '/')) {
             throw new ProtectionProcessException(sprintf('Invalid crypt filter /Name in stream object %d.', $objectNumber));
         }
