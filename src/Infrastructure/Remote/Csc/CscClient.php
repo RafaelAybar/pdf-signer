@@ -39,7 +39,9 @@ final readonly class CscClient
             throw new \InvalidArgumentException('Unsupported CSC operation.');
         }
 
-        $response = $this->sendRequest($operation, json_encode($payload, JSON_THROW_ON_ERROR));
+        // CSC request bodies are JSON objects; an empty PHP array would encode as a list.
+        $body = json_encode($payload === [] ? new \stdClass : $payload, JSON_THROW_ON_ERROR);
+        $response = $this->sendRequest($operation, $body);
 
         try {
             return $this->decodeResponse($response, $operation);
