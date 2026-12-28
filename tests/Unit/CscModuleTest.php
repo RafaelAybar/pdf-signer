@@ -223,6 +223,34 @@ final class CscModuleTest extends TestCase
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    #[DataProvider('requestBodies')]
+    public function test_sends_the_payload_as_a_json_object(string $operation, array $payload, string $expectedBody): void
+    {
+        $sentBody = null;
+        $client = new CscClient(self::transport(static function (string $method, string $url, array $headers, string $body) use (&$sentBody): HttpResponse {
+            $sentBody = $body;
+
+            return new HttpResponse(200, '{"specs":"1.0.4.0"}');
+        }), 'https://csc.example');
+
+        $client->post($operation, $payload);
+
+        self::assertSame($expectedBody, $sentBody);
+    }
+
+    public static function requestBodies(): array
+    {
+        return [
+            'info without payload' => ['info', [], '{}'],
+            'credentials/list without payload' => ['credentials/list', [], '{}'],
+            'credentials/info with payload' => ['credentials/info', ['credentialID' => 'cred-1'], '{"credentialID":"cred-1"}'],
+            'nested list stays a list' => ['signatures/signHash', ['hash' => ['aGFzaA==']], '{"hash":["aGFzaA=="]}'],
+        ];
+    }
+
     public function test_never_retries_an_authentication_failure(): void
     {
         $calls = 0;

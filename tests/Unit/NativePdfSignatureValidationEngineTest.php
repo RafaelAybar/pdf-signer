@@ -42,7 +42,7 @@ final class NativePdfSignatureValidationEngineTest extends TestCase
 
         $trustVerifier = new class implements SignatureTrustVerifierInterface
         {
-            public function verify(string $signatureHex, \SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto $options): SignatureTrustVerification
+            public function verify(string $signatureHex, SignatureValidationOptionsDto $options): SignatureTrustVerification
             {
                 return new SignatureTrustVerification(true);
             }
@@ -85,7 +85,7 @@ final class NativePdfSignatureValidationEngineTest extends TestCase
 
         $trustVerifier = new class implements SignatureTrustVerifierInterface
         {
-            public function verify(string $signatureHex, \SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto $options): SignatureTrustVerification
+            public function verify(string $signatureHex, SignatureValidationOptionsDto $options): SignatureTrustVerification
             {
                 return new SignatureTrustVerification(true);
             }
@@ -203,7 +203,7 @@ final class NativePdfSignatureValidationEngineTest extends TestCase
 
         $trustVerifier = new class implements SignatureTrustVerifierInterface
         {
-            public function verify(string $signatureHex, \SignerPHP\PdfSigner\Application\DTO\SignatureValidationOptionsDto $options): SignatureTrustVerification
+            public function verify(string $signatureHex, SignatureValidationOptionsDto $options): SignatureTrustVerification
             {
                 return new SignatureTrustVerification(true);
             }

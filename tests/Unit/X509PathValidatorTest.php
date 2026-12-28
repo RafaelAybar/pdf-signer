@@ -20,8 +20,23 @@ final class X509PathValidatorTest extends TestCase
     /** @var array<string, string> name => DER */
     private static array $certs = [];
 
+    private static bool $libreSslCli = false;
+
+    protected function setUp(): void
+    {
+        if (self::$libreSslCli) {
+            self::markTestSkipped('The fixture PKI needs the OpenSSL 3+ CLI; put it first in PATH (found LibreSSL).');
+        }
+    }
+
     public static function setUpBeforeClass(): void
     {
+        // The fixture PKI uses Ed25519, RSASSA-PSS and "subjectKeyIdentifier = none", which LibreSSL lacks.
+        self::$libreSslCli = str_starts_with((string) shell_exec('openssl version 2>&1'), 'LibreSSL');
+        if (self::$libreSslCli) {
+            return;
+        }
+
         self::$dir = sys_get_temp_dir().'/x509-path-'.bin2hex(random_bytes(4));
         mkdir(self::$dir.'/newcerts', 0777, true);
         touch(self::$dir.'/index.txt');
@@ -119,7 +134,9 @@ final class X509PathValidatorTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
-        exec('rm -rf '.escapeshellarg(self::$dir));
+        if (isset(self::$dir)) {
+            exec('rm -rf '.escapeshellarg(self::$dir));
+        }
     }
 
     /**

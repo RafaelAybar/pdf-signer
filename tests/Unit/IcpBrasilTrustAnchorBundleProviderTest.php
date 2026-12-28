@@ -7,6 +7,7 @@ namespace SignerPHP\PdfSigner\Tests\Unit;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Infrastructure\Native\Contract\HttpClientInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\IcpBrasilTrustAnchorBundleProvider;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\NativeFunctionOverrideState;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\HttpResponse;
 
 final class IcpBrasilTrustAnchorBundleProviderTest extends TestCase
@@ -136,6 +137,55 @@ final class IcpBrasilTrustAnchorBundleProviderTest extends TestCase
         self::assertIsString($bundle);
         self::assertStringContainsString('BEGIN CERTIFICATE', $bundle);
         self::assertStringNotContainsString('stale-bundle', $bundle);
+    }
+
+    public function test_resolve_bundle_reuses_identical_cache_when_writing_is_unavailable(): void
+    {
+        $directory = sys_get_temp_dir().'/signer-php-test-anchors-'.bin2hex(random_bytes(16));
+        self::assertTrue(mkdir($directory, 0700));
+        $anchor = $directory.'/anchor.pem';
+        $bundle = $directory.'/trust-anchors-bundle.pem';
+        $pem = $this->createCertificatePem('Cached');
+        file_put_contents($anchor, $pem);
+        file_put_contents($bundle, rtrim($pem)."\n");
+
+        try {
+            NativeFunctionOverrideState::$failFilePutContentsPath = $bundle;
+            $provider = new IcpBrasilTrustAnchorBundleProvider($this->httpClientWithBody(''));
+
+            self::assertSame($bundle, $provider->resolveBundle($directory, ['https://example.local/anchor.crt']));
+            self::assertSame(rtrim($pem)."\n", file_get_contents($bundle));
+        } finally {
+            NativeFunctionOverrideState::$failFilePutContentsPath = null;
+            unlink($anchor);
+            unlink($bundle);
+            rmdir($directory);
+        }
+    }
+
+    public function test_resolve_bundle_rejects_outdated_cache_when_writing_is_unavailable(): void
+    {
+        $directory = sys_get_temp_dir().'/signer-php-test-anchors-'.bin2hex(random_bytes(16));
+        self::assertTrue(mkdir($directory, 0700));
+        $anchor = $directory.'/anchor.pem';
+        $bundle = $directory.'/trust-anchors-bundle.pem';
+        $pem = $this->createCertificatePem('Current');
+        $old = $this->createCertificatePem('Old');
+        file_put_contents($anchor, $pem);
+        file_put_contents($bundle, $old);
+
+        try {
+            NativeFunctionOverrideState::$failFilePutContentsPath = $bundle;
+            $provider = new IcpBrasilTrustAnchorBundleProvider($this->httpClientWithBody(''));
+
+            self::assertNull($provider->resolveBundle($directory, ['https://example.local/anchor.crt']));
+            self::assertSame($old, file_get_contents($bundle));
+        } finally {
+            NativeFunctionOverrideState::$failFilePutContentsPath = null;
+            unlink($anchor);
+            unlink($bundle);
+            rmdir($directory);
+        }
     }
 
     private function httpClientWithBody(string $body): HttpClientInterface

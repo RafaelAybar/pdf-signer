@@ -90,12 +90,24 @@ final readonly class OpenSslSignatureTrustVerifier implements TimeAwareSignature
                     return $bundle;
                 }
             }
+
+            // The ICP-Brasil policy must not silently substitute unrelated system trust anchors.
+            return null;
+        }
+
+        $locations = openssl_get_cert_locations();
+        $configuredFile = $locations['ini_cafile'] ?? '';
+        if ($configuredFile !== '') {
+            // An administrator's explicit CA configuration is authoritative; do not widen trust on failure.
+            return is_file($configuredFile) ? $configuredFile : null;
         }
 
         $candidates = [
             '/etc/ssl/certs/ca-certificates.crt',
             '/etc/pki/tls/certs/ca-bundle.crt',
             '/etc/ssl/ca-bundle.pem',
+            $locations['default_cert_file'] ?? '',
+            '/etc/ssl/cert.pem',
         ];
 
         foreach ($candidates as $candidate) {

@@ -265,8 +265,8 @@ final class VidaasModuleTest extends TestCase
         $emptyList = self::callbackHttpClient(fn (): HttpResponse => new HttpResponse(200, '{"certificates":["invalid"]}'));
         $invalidCertificate = self::callbackHttpClient(fn (): HttpResponse => new HttpResponse(200, '{"certificates":[{"alias":"CERT","certificate":"***"}]}'));
 
-        expect(fn () => VidaasPkce::generateVerifier(10))->toThrow(\InvalidArgumentException::class, 'entropy')
-            ->and(fn () => VidaasPkce::challenge('short'))->toThrow(\InvalidArgumentException::class, '43')
+        expect(fn () => VidaasPkce::generateVerifier(10))->toThrow(InvalidArgumentException::class, 'entropy')
+            ->and(fn () => VidaasPkce::challenge('short'))->toThrow(InvalidArgumentException::class, '43')
             ->and(fn () => (new VidaasCertificateDiscovery(new VidaasClient('token', $invalidList)))->certificates())->toThrow(SignerException::class, 'response is invalid')
             ->and(fn () => (new VidaasCertificateDiscovery(new VidaasClient('token', $emptyList)))->certificates())->toThrow(SignerException::class, 'usable certificate')
             ->and(fn () => (new VidaasCertificateDiscovery(new VidaasClient('token', $invalidCertificate)))->certificates())->toThrow(SignerException::class, 'invalid certificate');

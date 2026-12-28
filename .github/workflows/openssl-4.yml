@@ -1,0 +1,43 @@
+name: OpenSSL 4 compatibility
+
+# macOS runners are slow to start and no production platform ships OpenSSL 4 yet,
+# so this job does not run on pull requests. Run it by hand from the Actions tab
+# (it accepts any branch) or let the weekly schedule catch regressions on main.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+concurrency:
+  group: openssl-4-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-openssl-4:
+    # Homebrew's php@8.5 formula links openssl@4 and satisfies the locked test tooling.
+    # Pin the PHP minor instead of ignoring dependency constraints.
+    # The tests also shell out to `openssl`, so the OpenSSL 4 CLI goes first in PATH
+    # (the macOS /usr/bin/openssl is LibreSSL).
+    name: Tests (OpenSSL 4, Homebrew PHP)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install PHP, OpenSSL 4, Composer and qpdf
+        run: |
+          brew install php@8.5 openssl@4 composer qpdf
+          echo "$(brew --prefix openssl@4)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix php@8.5)/bin" >> "$GITHUB_PATH"
+
+      - name: Check OpenSSL versions
+        run: |
+          php -v
+          php -r 'echo OPENSSL_VERSION_TEXT, PHP_EOL; exit(OPENSSL_VERSION_NUMBER >= 0x40000000 ? 0 : 1);'
+          openssl version | grep '^OpenSSL 4'
+
+      - name: Install dependencies
+        run: php "$(brew --prefix composer)/bin/composer" install --prefer-dist --no-interaction --no-progress
+
+      - name: Run test suite
+        run: php -d memory_limit=-1 vendor/bin/pest --configuration phpunit.xml tests

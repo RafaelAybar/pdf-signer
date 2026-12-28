@@ -6,6 +6,9 @@ namespace SignerPHP\PdfSigner\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use SignerPHP\PdfCore\PdfValue\PDFValueString;
+use SignerPHP\PdfCore\PdfValue\PDFValueType;
+use SignerPHP\PdfCore\Xref\Xref;
 use SignerPHP\PdfSigner\Application\DTO\ProtectionOptionsDto;
 use SignerPHP\PdfSigner\Application\DTO\TimestampOptionsDto;
 use SignerPHP\PdfSigner\Domain\Exception\SignProcessException;
@@ -16,6 +19,8 @@ use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\EncryptedPdfDoc
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfDictionaryNode;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfObjectGraphReader;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Encryption\PdfStringNode;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\PdfDocumentPreparer;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\XrefContentResolver;
 use SignerPHP\PdfSigner\Presentation\Signer;
 use SignerPHP\PdfSigner\Tests\Support\PdfFixtureFactory;
 
@@ -134,14 +139,14 @@ final class EncryptedPdfSigningTest extends TestCase
             public function apply(string $signedPdfContent): string
             {
                 // A DSS-like revision: a new stream with a string, appended by pdf-core.
-                $document = (new \SignerPHP\PdfSigner\Infrastructure\Native\Service\PdfDocumentPreparer)->prepare($signedPdfContent);
-                $stream = $document->createObject(['Type' => new \SignerPHP\PdfCore\PdfValue\PDFValueType('EmbeddedFile')]);
+                $document = (new PdfDocumentPreparer)->prepare($signedPdfContent);
+                $stream = $document->createObject(['Type' => new PDFValueType('EmbeddedFile')]);
                 $stream->setStream('clear dss payload', false);
-                $stream['Name'] = new \SignerPHP\PdfCore\PdfValue\PDFValueString('clear dss name');
+                $stream['Name'] = new PDFValueString('clear dss name');
                 $document->addObject($stream);
 
-                [$docToXref, $offsets] = \SignerPHP\PdfCore\Xref\Xref::new()->withPdfDocument($document)->generateContentToXref();
-                $docFromXref = (new \SignerPHP\PdfSigner\Infrastructure\Native\Service\XrefContentResolver)->resolve($document, $offsets, $docToXref->size());
+                [$docToXref, $offsets] = Xref::new()->withPdfDocument($document)->generateContentToXref();
+                $docFromXref = (new XrefContentResolver)->resolve($document, $offsets, $docToXref->size());
 
                 return $docToXref->raw().$docFromXref->raw();
             }

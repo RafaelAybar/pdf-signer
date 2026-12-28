@@ -14,6 +14,7 @@ use SignerPHP\PdfSigner\Application\DTO\PdfContentDto;
 use SignerPHP\PdfSigner\Application\DTO\SignaturePolicyIdentifierDto;
 use SignerPHP\PdfSigner\Application\DTO\SignatureProfile;
 use SignerPHP\PdfSigner\Application\DTO\SignatureValue;
+use SignerPHP\PdfSigner\Application\DTO\SigningCertificateDto;
 use SignerPHP\PdfSigner\Application\DTO\SigningContextDto;
 use SignerPHP\PdfSigner\Application\DTO\SigningOptionsDto;
 use SignerPHP\PdfSigner\Application\DTO\SigningPayload;
@@ -543,7 +544,7 @@ final class SignedBufferBuilderTest extends TestCase
                 signatureProfile: $profile,
                 signaturePolicy: $signaturePolicy,
             ),
-            certificate: new \SignerPHP\PdfSigner\Application\DTO\SigningCertificateDto('', $chainPem),
+            certificate: new SigningCertificateDto('', $chainPem),
         );
     }
 

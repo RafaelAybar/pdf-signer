@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SignerPHP\PdfSigner\Tests\Unit;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\Der;
 
@@ -31,7 +32,7 @@ final class DerTest extends TestCase
         ];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('malformedDer')]
+    #[DataProvider('malformedDer')]
     public function test_read_tlv_strict_rejects_malformed_input(string $der, int $offset, string $message): void
     {
         $this->expectException(\UnexpectedValueException::class);

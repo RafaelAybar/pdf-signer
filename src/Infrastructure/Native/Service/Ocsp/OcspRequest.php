@@ -93,9 +93,12 @@ final readonly class OcspRequest
     public function findStatus(OcspResponse $response): ?OcspSingleResponse
     {
         foreach ($response->responses as $single) {
-            $algorithm = self::CERT_ID_HASHES[$single->hashAlgorithmOid] ?? null;
-            if ($algorithm !== null
-                && hash_equals($this->serialNumberDer, $single->serialNumberDer)
+            if (! isset(self::CERT_ID_HASHES[$single->hashAlgorithmOid])) {
+                continue;
+            }
+
+            $algorithm = self::CERT_ID_HASHES[$single->hashAlgorithmOid];
+            if (hash_equals($this->serialNumberDer, $single->serialNumberDer)
                 && hash_equals(hash($algorithm, $this->issuerNameDer, true), $single->issuerNameHash)
                 && hash_equals(hash($algorithm, $this->issuerPublicKey, true), $single->issuerKeyHash)) {
                 return $single;

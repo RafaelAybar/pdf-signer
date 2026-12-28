@@ -28,6 +28,7 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
     protected function tearDown(): void
     {
         NativeFunctionOverrideState::$forceIsFileFalse = false;
+        NativeFunctionOverrideState::$certificateLocations = null;
     }
 
     /** @return array{string, string} */
@@ -358,7 +359,7 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
         file_put_contents("$dir/x509.cnf", "[req]\ndistinguished_name = dn\n[dn]\n[v3]\nsubjectKeyIdentifier = hash\n");
         exec("cd $d && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -subj /CN=Order-CA -days 1 -config x509.cnf -extensions v3 2>&1"
             .' && openssl req -x509 -newkey rsa:2048 -nodes -keyout s.key -out s.crt -subj /CN=Order-Signer -days 1 -config x509.cnf -extensions v3 2>&1'
-            .' && openssl req -x509 -key s.key -out same-ski.crt -subj /CN=Order-Other -days 1 -config x509.cnf -extensions v3 2>&1'
+            .' && openssl req -new -x509 -key s.key -out same-ski.crt -subj /CN=Order-Other -days 1 -config x509.cnf -extensions v3 2>&1'
             ." && printf data > d && openssl cms -sign -binary -nodetach -outform DER $signFlags -signer s.crt -inkey s.key -certfile ca.crt -in d -out t.der 2>&1", $output, $exitCode);
         self::assertSame(0, $exitCode, implode("\n", $output));
 
@@ -417,6 +418,60 @@ final class OpenSslSignatureTrustVerifierTest extends TestCase
 
         self::assertFalse($result->valid);
         self::assertStringContainsString('Could not extract certificates', (string) $result->message);
+    }
+
+    public function test_configured_ca_file_takes_precedence_over_system_trust_store(): void
+    {
+        $pki = $this->chainFixture();
+
+        try {
+            NativeFunctionOverrideState::$certificateLocations = ['ini_cafile' => $pki['dir'].'/root.crt'];
+            $verifier = new OpenSslSignatureTrustVerifier($pki['collector']);
+            $result = $verifier->verify($pki['signatureHex'], new SignatureValidationOptionsDto(checkTrustChain: true));
+            self::assertTrue($result->valid, (string) $result->message);
+
+            $result = $verifier->verify($pki['signatureHex'], new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $pki['dir'].'/missing.pem'));
+            self::assertFalse($result->valid, 'An explicit trust store must not fall back to the configured CA file.');
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
+    }
+
+    public function test_missing_configured_ca_file_does_not_fall_back_to_system_bundle(): void
+    {
+        $pki = $this->chainFixture();
+
+        try {
+            NativeFunctionOverrideState::$certificateLocations = ['ini_cafile' => $pki['dir'].'/missing.pem'];
+            $verifier = new OpenSslSignatureTrustVerifier($pki['collector']);
+            $result = $verifier->verify($pki['signatureHex'], new SignatureValidationOptionsDto(checkTrustChain: true));
+            self::assertFalse($result->valid);
+            self::assertStringContainsString('No trust store found', (string) $result->message);
+
+            $result = $verifier->verify($pki['signatureHex'], new SignatureValidationOptionsDto(checkTrustChain: true, trustStorePath: $pki['dir'].'/root.crt'));
+            self::assertTrue($result->valid, (string) $result->message);
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
+    }
+
+    public function test_brazil_policy_does_not_fall_back_to_general_trust_store(): void
+    {
+        $pki = $this->chainFixture();
+
+        try {
+            NativeFunctionOverrideState::$certificateLocations = ['ini_cafile' => $pki['dir'].'/root.crt'];
+            $verifier = new OpenSslSignatureTrustVerifier($pki['collector']);
+            $options = new SignatureValidationOptionsDto(checkTrustChain: true, policy: 'br-iti');
+            $result = $verifier->verify($pki['signatureHex'], $options);
+            self::assertFalse($result->valid);
+            self::assertStringContainsString('No trust store found', (string) $result->message);
+
+            $result = $verifier->verify($pki['signatureHex'], new SignatureValidationOptionsDto(checkTrustChain: true, policy: 'br-iti', trustStorePath: $pki['dir'].'/root.crt'));
+            self::assertTrue($result->valid, (string) $result->message);
+        } finally {
+            exec('rm -rf '.escapeshellarg($pki['dir']));
+        }
     }
 
     public function test_verify_returns_no_trust_store_when_all_candidates_are_missing(): void

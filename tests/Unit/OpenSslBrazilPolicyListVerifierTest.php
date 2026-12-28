@@ -11,6 +11,7 @@ use SignerPHP\PdfSigner\Infrastructure\Native\Contract\ProcessRunnerInterface;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\OpenSslBrazilPolicyListVerifier;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\HttpResponse;
 use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\ProcessResult;
+use SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\SignaturePolicyVerification;
 
 final class OpenSslBrazilPolicyListVerifierTest extends TestCase
 {
@@ -130,7 +131,7 @@ final class OpenSslBrazilPolicyListVerifierTest extends TestCase
         self::assertTrue($verifier->verifyPadesPolicy($this->options())->valid);
     }
 
-    private function verifyWith(string $lpa, string $signature): \SignerPHP\PdfSigner\Infrastructure\Native\ValueObject\SignaturePolicyVerification
+    private function verifyWith(string $lpa, string $signature): SignaturePolicyVerification
     {
         return (new OpenSslBrazilPolicyListVerifier($this->httpClientServing($lpa, $signature)))->verifyPadesPolicy($this->options());
     }

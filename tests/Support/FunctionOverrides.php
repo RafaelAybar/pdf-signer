@@ -12,6 +12,11 @@ final class NativeFunctionOverrideState
 
     public static bool $forceIsFileFalse = false;
 
+    /** @var array<string, string>|null */
+    public static ?array $certificateLocations = null;
+
+    public static ?string $failFilePutContentsPath = null;
+
     public static bool $forceOpensslSignFailure = false;
 
     public static bool $forceOpensslPublicKeyFailure = false;
@@ -53,6 +58,20 @@ function is_file(string $filename): bool
     }
 
     return \is_file($filename);
+}
+
+function file_put_contents(string $filename, mixed $data, int $flags = 0, mixed $context = null): int|false
+{
+    if ($filename === NativeFunctionOverrideState::$failFilePutContentsPath) {
+        return false;
+    }
+
+    return \file_put_contents($filename, $data, $flags, $context);
+}
+
+function openssl_get_cert_locations(): array
+{
+    return NativeFunctionOverrideState::$certificateLocations ?? \openssl_get_cert_locations();
 }
 
 function openssl_sign(string $data, string &$signature, mixed $private_key, mixed $algorithm = OPENSSL_ALGO_SHA1): bool
@@ -157,4 +176,20 @@ function openssl_x509_parse(string $certificate, bool $short_names = true): arra
     }
 
     return \openssl_x509_parse($certificate, $short_names);
+}
+
+namespace SignerPHP\PdfSigner\Presentation;
+
+final class PresentationFunctionOverrideState
+{
+    public static bool $forcePkcs12ExportFalse = false;
+}
+
+function openssl_pkcs12_export(\OpenSSLCertificate|string $certificate, ?string &$output, mixed $private_key, string $passphrase, array $options = []): bool
+{
+    if (PresentationFunctionOverrideState::$forcePkcs12ExportFalse) {
+        return false;
+    }
+
+    return \openssl_pkcs12_export($certificate, $output, $private_key, $passphrase, $options);
 }

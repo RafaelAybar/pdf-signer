@@ -427,10 +427,10 @@ final class OpenSslRfc3161TimestampTokenProvider implements TimestampTokenProvid
         $position = -1;
         $echoedNonce = null;
         foreach (array_slice($tstInfo, 5) as [$tag, $value]) {
-            $rank = self::TST_INFO_OPTIONAL_ORDER[$tag] ?? null;
-            if ($rank === null || $rank <= $position) {
+            if (! isset(self::TST_INFO_OPTIONAL_ORDER[$tag]) || self::TST_INFO_OPTIONAL_ORDER[$tag] <= $position) {
                 throw new \UnexpectedValueException('TSTInfo is malformed.');
             }
+            $rank = self::TST_INFO_OPTIONAL_ORDER[$tag];
             $position = $rank;
             if ($tag === 0x02) {
                 $echoedNonce = $value;

@@ -7,16 +7,26 @@ namespace SignerPHP\PdfSigner\Tests\Unit;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use SignerPHP\PdfCore\SignatureObject;
 use SignerPHP\PdfSigner\Application\DTO\CertificationLevel;
 use SignerPHP\PdfSigner\Application\DTO\ExternalSigningPayload;
+use SignerPHP\PdfSigner\Application\DTO\HashAlgorithm;
+use SignerPHP\PdfSigner\Application\DTO\IcpBrasilPadesPolicy;
+use SignerPHP\PdfSigner\Application\DTO\PdfContentDto;
 use SignerPHP\PdfSigner\Application\DTO\SignatureAlgorithm;
 use SignerPHP\PdfSigner\Application\DTO\SignatureAppearanceDto;
 use SignerPHP\PdfSigner\Application\DTO\SignatureEncoding;
 use SignerPHP\PdfSigner\Application\DTO\SignatureMetadataDto;
+use SignerPHP\PdfSigner\Application\DTO\SignaturePolicyIdentifierDto;
+use SignerPHP\PdfSigner\Application\DTO\SignatureProfile;
+use SignerPHP\PdfSigner\Application\DTO\SigningCertificateDto;
+use SignerPHP\PdfSigner\Application\DTO\SigningContextDto;
 use SignerPHP\PdfSigner\Application\DTO\SigningInputType;
+use SignerPHP\PdfSigner\Application\DTO\SigningOptionsDto;
 use SignerPHP\PdfSigner\Domain\Exception\SignerException;
 use SignerPHP\PdfSigner\Domain\Exception\SignProcessException;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\Cms\X509Certificate;
+use SignerPHP\PdfSigner\Infrastructure\Native\Service\ExternalPdfSigningService;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\OpenSslCmsCertificateCollector;
 use SignerPHP\PdfSigner\Infrastructure\Native\Service\PdfSignatureExtractor;
 use SignerPHP\PdfSigner\Presentation\ExternalSignerBuilder;
@@ -28,18 +38,18 @@ final class ExternalSigningTest extends TestCase
 {
     public function test_external_signing_rejects_a_policy_that_requires_a_signature_timestamp(): void
     {
-        $this->expectException(\SignerPHP\PdfSigner\Domain\Exception\SignerException::class);
+        $this->expectException(SignerException::class);
         $this->expectExceptionMessage('does not support yet');
 
-        Signer::externalSigner()->withSignaturePolicy(\SignerPHP\PdfSigner\Application\DTO\IcpBrasilPadesPolicy::AdRtV1_3);
+        Signer::externalSigner()->withSignaturePolicy(IcpBrasilPadesPolicy::AdRtV1_3);
     }
 
     public function test_external_signing_rejects_a_custom_identifier_for_an_ad_rt_oid(): void
     {
-        $this->expectException(\SignerPHP\PdfSigner\Domain\Exception\SignerException::class);
+        $this->expectException(SignerException::class);
         $this->expectExceptionMessage('2.16.76.1.7.1.12.1.3 requires a signature timestamp');
 
-        Signer::externalSigner()->withSignaturePolicy(new \SignerPHP\PdfSigner\Application\DTO\SignaturePolicyIdentifierDto(
+        Signer::externalSigner()->withSignaturePolicy(new SignaturePolicyIdentifierDto(
             '2.16.76.1.7.1.12.1.3',
             str_repeat("\1", 32),
             requiresSignatureTimestamp: false,
@@ -49,20 +59,20 @@ final class ExternalSigningTest extends TestCase
     public function test_external_signing_service_refuses_to_prepare_a_policy_that_requires_a_signature_timestamp(): void
     {
         $bundle = Pkcs12Fixture::load();
-        $context = new \SignerPHP\PdfSigner\Application\DTO\SigningContextDto(
-            new \SignerPHP\PdfSigner\Application\DTO\PdfContentDto(PdfFixtureFactory::minimalPdf()),
-            new \SignerPHP\PdfSigner\Application\DTO\SigningOptionsDto(
+        $context = new SigningContextDto(
+            new PdfContentDto(PdfFixtureFactory::minimalPdf()),
+            new SigningOptionsDto(
                 useDefaultAppearance: false,
-                signatureProfile: \SignerPHP\PdfSigner\Application\DTO\SignatureProfile::PadesBaselineB,
-                signaturePolicy: \SignerPHP\PdfSigner\Application\DTO\IcpBrasilPadesPolicy::AdRtV1_3->toIdentifier(),
+                signatureProfile: SignatureProfile::PadesBaselineB,
+                signaturePolicy: IcpBrasilPadesPolicy::AdRtV1_3->toIdentifier(),
             ),
-            new \SignerPHP\PdfSigner\Application\DTO\SigningCertificateDto($bundle['cert']),
+            new SigningCertificateDto($bundle['cert']),
         );
 
         try {
-            (new \SignerPHP\PdfSigner\Infrastructure\Native\Service\ExternalPdfSigningService)->prepare($context);
+            (new ExternalPdfSigningService)->prepare($context);
             self::fail('An AD-RT signature must not be prepared without a signature timestamp.');
-        } catch (\SignerPHP\PdfSigner\Domain\Exception\SignProcessException $exception) {
+        } catch (SignProcessException $exception) {
             self::assertStringContainsString('2.16.76.1.7.1.12.1.3 requires a signature timestamp', $exception->getMessage());
         }
     }
@@ -75,7 +85,7 @@ final class ExternalSigningTest extends TestCase
             ->withCertificate($bundle['cert'])
             ->withoutDefaultAppearance()
             ->withPadesBaselineB()
-            ->withSignaturePolicy(\SignerPHP\PdfSigner\Application\DTO\IcpBrasilPadesPolicy::AdRbV1_3)
+            ->withSignaturePolicy(IcpBrasilPadesPolicy::AdRbV1_3)
             ->prepare();
 
         self::assertNotSame('', $prepared->state);
@@ -180,7 +190,7 @@ final class ExternalSigningTest extends TestCase
         $modified = json_encode($payload, JSON_THROW_ON_ERROR);
 
         expect(fn () => Signer::externalSigner()->complete($modified, 'signature'))
-            ->toThrow(\SignerPHP\PdfSigner\Domain\Exception\SignProcessException::class, 'checksum');
+            ->toThrow(SignProcessException::class, 'checksum');
     }
 
     public function test_validates_required_builder_inputs_and_certificate_material(): void
@@ -314,7 +324,7 @@ final class ExternalSigningTest extends TestCase
         $this->expectException(SignProcessException::class);
         $this->expectExceptionMessage('exceeds the reserved PDF signature size');
 
-        Signer::externalSigner()->complete($prepared->state, str_repeat('x', \SignerPHP\PdfCore\SignatureObject::SIGNATURE_MAX_LENGTH));
+        Signer::externalSigner()->complete($prepared->state, str_repeat('x', SignatureObject::SIGNATURE_MAX_LENGTH));
     }
 
     private static function signRsaDigest(string $digest, string $privateKeyPem, string $algorithm): string
@@ -357,12 +367,12 @@ final class ExternalSigningTest extends TestCase
         $payload = new ExternalSigningPayload(
             '***',
             SigningInputType::Data,
-            \SignerPHP\PdfSigner\Application\DTO\HashAlgorithm::Sha256,
+            HashAlgorithm::Sha256,
             SignatureAlgorithm::RsaPkcs1V15,
             SignatureEncoding::RsaPkcs1,
         );
 
-        expect(fn () => $payload->input())->toThrow(\InvalidArgumentException::class)
+        expect(fn () => $payload->input())->toThrow(InvalidArgumentException::class)
             ->and(fn () => Signer::externalSigner()->complete('invalid', 'signature'))
             ->toThrow(SignProcessException::class, 'Invalid or unsupported');
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SignerPHP\PdfSigner\Tests\Unit;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use SignerPHP\PdfSigner\Application\DTO\HashAlgorithm;
 use SignerPHP\PdfSigner\Application\DTO\IcpBrasilPadesPolicy;
@@ -80,7 +81,7 @@ final class SignaturePolicyIdentifierDtoTest extends TestCase
         yield 'multi-byte first subidentifier' => ['2.999.3', '0603883703'];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('policyOidEncodingCases')]
+    #[DataProvider('policyOidEncodingCases')]
     public function test_policy_oid_uses_der_base128_encoding(string $oid, string $expectedDer): void
     {
         $policy = new SignaturePolicyIdentifierDto($oid, str_repeat(chr(0), 32));

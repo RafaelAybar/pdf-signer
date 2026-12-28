@@ -21,6 +21,7 @@ function parseOptions(array $argv): array
         'output:',
         'cert:',
         'password:',
+        'allow-legacy-pkcs12',
         'pades-baseline-b',
         'pades-baseline-t',
         'pades-baseline-lt',
@@ -62,6 +63,7 @@ Usage:
   php bin/signer-sign --input=/path/in.pdf --output=/path/out.pdf --cert=/path/cert.pfx --password=secret [options]
 
 Options:
+  --allow-legacy-pkcs12      Opt in to bounded legacy PKCS#12 import
   --pades-baseline-b         Enable PAdES Baseline-B profile
   --pades-baseline-t         Enable PAdES Baseline-T profile (requires timestamp)
   --pades-baseline-lt        Enable PAdES Baseline-LT profile (requires timestamp)
@@ -127,7 +129,7 @@ if ($pdfContent === false) {
 }
 
 try {
-    $builder = Signer::signer()
+    $builder = Signer::signer(allowLegacyPkcs12: isset($options['allow-legacy-pkcs12']))
         ->withPdfContent($pdfContent)
         ->withCertificatePath($certificatePath, $certificatePassword);
 

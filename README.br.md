@@ -100,6 +100,10 @@ $signedPdf = Signer::signer()
  ->sign();
 ```
 
+#### Arquivos `.pfx` antigos (RC2-40 / 3DES)
+
+O OpenSSL 3 e versões posteriores não leem algumas exportações PKCS#12 antigas. Por padrão, o assinador usa só o leitor nativo; `Signer::signer(allowLegacyPkcs12: true)` (ou `--allow-legacy-pkcs12`) ativa um decodificador em memória com limites, e `Signer::pkcs12()` lê ou normaliza os mesmos arquivos antes de assinar. Consulte o [guia de PKCS#12 legado](docs/legacy-pkcs12.md) para os limites e as instruções de reexportação.
+
 #### Certificados em nuvem pelo IntegraICP
 
 O adaptador IntegraICP v3 oferece autorização S256, consulta de provedores, descoberta do certificado autorizado e assinatura RAW pelos contratos de assinatura remota. Consulte o [guia de integração](docs/integraicp.md) para o exemplo completo e os requisitos de produção.
@@ -530,13 +534,15 @@ use SignerPHP\PdfSigner\Presentation\Signer;
 
 $validation = Signer::validation()
  ->withPdfContent(file_get_contents('/tmp/input.pdf'))
- ->enableTrustChainValidation('/etc/ssl/certs/ca-certificates.crt') // opcional; se omitido tenta bundle padrão do sistema
+ ->enableTrustChainValidation('/etc/ssl/certs/ca-certificates.crt') // opcional; se omitido busca o bundle de CAs configurado ou do sistema
  ->validate();
 
 foreach ($validation->entries as $entry) {
  var_dump($entry->trustValid); // true|false|null
 }
 ```
+
+Na validação geral da cadeia, a trust store de assinatura informada explicitamente tem precedência. Sem ela, a configuração PHP `openssl.cafile` é usada como fonte de confiança quando não vazia; caso contrário, a biblioteca busca um bundle de CAs do sistema. Se o bundle selecionado explicitamente estiver ausente, ilegível ou inutilizável, a validação de confiança falha em vez de ampliar silenciosamente o conjunto de CAs confiáveis. O arquivo de CAs do PHP pode estar configurado para TLS, e não para assinatura de documentos: informe uma trust store específica para assinatura quando essas políticas de confiança forem diferentes.
 
 ### 9.2) Validação no modo política Brasil (br-iti)
 
@@ -554,7 +560,7 @@ $validation = Signer::validation()
 Precedência do trust store no `withBrazilPolicy(...)`:
 
 - Se `trustStorePath` for informado, ele é usado diretamente.
-- Se `trustStorePath` for `null`, a lib monta/atualiza automaticamente um bundle ICP-Brasil em cache local e usa esse bundle.
+- Se `trustStorePath` for `null`, a lib monta/atualiza automaticamente um bundle ICP-Brasil em cache local e usa esse bundle. O agregado inalterado é reutilizado quando seus bytes correspondem ao bundle reconstruído a partir dos arquivos de âncoras disponíveis, mesmo sem permissão para regravá-lo. Se for necessário um bundle diferente e não for possível gravá-lo, a validação falha. Bundles genéricos de CAs nunca substituem o bundle da política Brasil.
 
 Se `trustStorePath` for `null`, o modo `br-iti` monta automaticamente um bundle de trust anchors da ICP-Brasil em cache local:
 
@@ -742,7 +748,7 @@ php bin/signer-sign --help
 
 ## Exceções que você deve tratar
 
-- `SignerPHP\\PdfSigner\\Domain\\Exception\\InvalidCertificateException`
+- `SignerPHP\\PdfSigner\\Domain\\Exception\\InvalidCertificateException` (`reason()` retorna um `InvalidCertificateReason`)
 - `SignerPHP\\PdfSigner\\Domain\\Exception\\SignProcessException`
 - `SignerPHP\\PdfSigner\\Domain\\Exception\\SignerException`
 

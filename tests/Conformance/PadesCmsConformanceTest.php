@@ -129,8 +129,8 @@ final class PadesCmsConformanceTest extends TestCase
 
         if ($pades) {
             self::assertStringNotContainsString('object: signingTime', $attributes);
-            self::assertSame(0, preg_match('/object:\\s*(?:id-smime-aa-signingCertificate\\s*\\(|1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.12\\b)/', $attributes));
-            self::assertSame(1, preg_match_all('/object:\\s*(?:id-smime-aa-signingCertificateV2|1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.47)\\b/', $attributes));
+            self::assertSame(0, preg_match('/object:\\s*(?:id-smime-aa-signingCertificate\\s*\\(|(?:undefined \\()?1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.12\\b)/', $attributes));
+            self::assertSame(1, preg_match_all('/object:\\s*(?:id-smime-aa-signingCertificateV2|(?:undefined \\()?1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.47)\\b/', $attributes));
             $certificateHash = strtoupper(hash('sha256', $this->certificateDer($directory.'/cert.pem')));
             self::assertMatchesRegularExpression(
                 '/OBJECT\s+:(?:id-smime-aa-signingCertificateV2|1\.2\.840\.113549\.1\.9\.16\.2\.47)\R(?:[^\r\n]*\R){3,6}[^\r\n]*OCTET STRING\s+\[HEX DUMP\]:'.preg_quote($certificateHash, '/').'\b/',
@@ -151,7 +151,7 @@ final class PadesCmsConformanceTest extends TestCase
             );
         } else {
             self::assertSame(1, substr_count($attributes, 'object: signingTime'));
-            self::assertSame(0, preg_match('/object:\\s*(?:id-smime-aa-signingCertificateV2|1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.47)\\b/', $attributes));
+            self::assertSame(0, preg_match('/object:\\s*(?:id-smime-aa-signingCertificateV2|(?:undefined \\()?1\\.2\\.840\\.113549\\.1\\.9\\.16\\.2\\.47)\\b/', $attributes));
         }
     }
 
